@@ -1,0 +1,13 @@
+[package]
+name = "lau-algebraic-geometry"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/SuperInstance/lau-algebraic-geometry"
+description = "Computational algebraic geometry: varieties, ideals, Groebner bases, elimination theory, and polynomial system solving"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+nalgebra = "0.33"
+
+[dev-dependencies]
