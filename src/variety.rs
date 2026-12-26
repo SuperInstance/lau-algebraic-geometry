@@ -1,11 +1,11 @@
 //! Affine and projective varieties: dimension, singular points, vanishing ideals.
 
-use serde::{Deserialize, Serialize};
-use crate::polynomial::{Polynomial, PolynomialRing};
-use crate::monomial_order::MonomialOrder;
-use crate::ideal::Ideal;
 use crate::groebner::try_groebner_basis;
+use crate::ideal::Ideal;
+use crate::monomial_order::MonomialOrder;
+use crate::polynomial::{Polynomial, PolynomialRing};
 use nalgebra::DMatrix;
+use serde::{Deserialize, Serialize};
 
 /// An affine variety V(I) for an ideal I.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -110,10 +110,8 @@ impl AffineVariety {
         other.equations.iter().all(|f| {
             let mut gens: Vec<Polynomial> = self.equations.iter().map(lift).collect();
             gens.push(one.sub(&t.mul(&lift(f))));
-            try_groebner_basis(&gens, order).is_ok_and(|gb| {
-                gb.iter()
-                    .any(|p| !p.is_zero() && p.total_degree() == 0)
-            })
+            try_groebner_basis(&gens, order)
+                .is_ok_and(|gb| gb.iter().any(|p| !p.is_zero() && p.total_degree() == 0))
         })
     }
 
@@ -155,7 +153,7 @@ impl ProjectiveVariety {
         point.len() == self.ring.num_vars
             && point.iter().any(|&x| x != 0.0)
             && self.equations.iter().all(|f| f.evaluate(point).abs() < tol)
-}
+    }
 
     /// Dimension over the complex numbers: that of the affine cone minus one.
     /// None if empty, not homogeneous, or not computed.
@@ -182,7 +180,8 @@ impl ProjectiveVariety {
 
 fn derivative(f: &Polynomial, var: usize) -> Polynomial {
     let mut d = f.clone();
-    d.terms.retain(|t| t.exponents.get(var).is_some_and(|&e| e > 0));
+    d.terms
+        .retain(|t| t.exponents.get(var).is_some_and(|&e| e > 0));
     for t in &mut d.terms {
         t.coeff *= f64::from(t.exponents[var]);
         t.exponents[var] -= 1;
@@ -198,7 +197,11 @@ fn dimension_of(equations: &[Polynomial], n: usize) -> Option<usize> {
     let supports: Vec<u32> = gb
         .iter()
         .filter_map(|p| p.leading_monomial())
-        .map(|m| (0..m.len()).filter(|&i| m[i] > 0).fold(0, |s, i| s | 1 << i))
+        .map(|m| {
+            (0..m.len())
+                .filter(|&i| m[i] > 0)
+                .fold(0, |s, i| s | 1 << i)
+        })
         .collect();
     // The largest set of variables that holds no leading monomial.
     (0u32..1 << n)

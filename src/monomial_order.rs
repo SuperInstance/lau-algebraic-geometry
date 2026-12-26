@@ -35,7 +35,7 @@ impl MonomialOrder {
                     .unwrap_or(Ordering::Equal)
             }),
         }
-}
+    }
 }
 
 #[cfg(test)]
@@ -45,44 +45,86 @@ mod tests {
     #[test]
     fn test_lex_basic() {
         // x > y: [1,0] > [0,1] under lex
-        assert_eq!(MonomialOrder::Lex.compare(&[1, 0], &[0, 1]), Ordering::Greater);
+        assert_eq!(
+            MonomialOrder::Lex.compare(&[1, 0], &[0, 1]),
+            Ordering::Greater
+        );
         // x^2 > x*y
-        assert_eq!(MonomialOrder::Lex.compare(&[2, 0], &[1, 1]), Ordering::Greater);
+        assert_eq!(
+            MonomialOrder::Lex.compare(&[2, 0], &[1, 1]),
+            Ordering::Greater
+        );
         // equal
-        assert_eq!(MonomialOrder::Lex.compare(&[1, 2], &[1, 2]), Ordering::Equal);
+        assert_eq!(
+            MonomialOrder::Lex.compare(&[1, 2], &[1, 2]),
+            Ordering::Equal
+        );
     }
 
     #[test]
     fn test_grlex_basic() {
         // same degree, tiebreak lex: x^2 > x*y
-        assert_eq!(MonomialOrder::GrLex.compare(&[2, 0], &[1, 1]), Ordering::Greater);
+        assert_eq!(
+            MonomialOrder::GrLex.compare(&[2, 0], &[1, 1]),
+            Ordering::Greater
+        );
         // higher degree wins: x*y (deg 2) > x (deg 1)
-        assert_eq!(MonomialOrder::GrLex.compare(&[1, 1], &[1, 0]), Ordering::Greater);
-        assert_eq!(MonomialOrder::GrLex.compare(&[1, 0], &[1, 1]), Ordering::Less);
+        assert_eq!(
+            MonomialOrder::GrLex.compare(&[1, 1], &[1, 0]),
+            Ordering::Greater
+        );
+        assert_eq!(
+            MonomialOrder::GrLex.compare(&[1, 0], &[1, 1]),
+            Ordering::Less
+        );
     }
 
     #[test]
     fn test_grevlex_basic() {
         // same degree (2), grevlex: prefer smaller last variable exponent
         // x^2 [2,0] vs x*y [1,1]: last exponent 0 < 1, so x^2 > x*y in grevlex
-        assert_eq!(MonomialOrder::GrRevLex.compare(&[2, 0], &[1, 1]), Ordering::Greater);
+        assert_eq!(
+            MonomialOrder::GrRevLex.compare(&[2, 0], &[1, 1]),
+            Ordering::Greater
+        );
         // x*y [1,1] vs y^2 [0,2]: last exponent 1 < 2, so x*y > y^2
-        assert_eq!(MonomialOrder::GrRevLex.compare(&[1, 1], &[0, 2]), Ordering::Greater);
+        assert_eq!(
+            MonomialOrder::GrRevLex.compare(&[1, 1], &[0, 2]),
+            Ordering::Greater
+        );
         // higher degree always wins
-        assert_eq!(MonomialOrder::GrRevLex.compare(&[1, 1], &[1, 0]), Ordering::Greater);
+        assert_eq!(
+            MonomialOrder::GrRevLex.compare(&[1, 1], &[1, 0]),
+            Ordering::Greater
+        );
     }
 
     #[test]
     fn test_lex_three_vars() {
         // x > y > z: [1,0,0] > [0,1,0] > [0,0,1]
-        assert_eq!(MonomialOrder::Lex.compare(&[1, 0, 0], &[0, 1, 0]), Ordering::Greater);
-        assert_eq!(MonomialOrder::Lex.compare(&[0, 1, 0], &[0, 0, 1]), Ordering::Greater);
+        assert_eq!(
+            MonomialOrder::Lex.compare(&[1, 0, 0], &[0, 1, 0]),
+            Ordering::Greater
+        );
+        assert_eq!(
+            MonomialOrder::Lex.compare(&[0, 1, 0], &[0, 0, 1]),
+            Ordering::Greater
+        );
     }
 
     #[test]
     fn test_zero_exponents() {
-        assert_eq!(MonomialOrder::Lex.compare(&[0, 0], &[0, 0]), Ordering::Equal);
-        assert_eq!(MonomialOrder::GrLex.compare(&[0, 0], &[0, 0]), Ordering::Equal);
-        assert_eq!(MonomialOrder::GrRevLex.compare(&[0, 0], &[0, 0]), Ordering::Equal);
+        assert_eq!(
+            MonomialOrder::Lex.compare(&[0, 0], &[0, 0]),
+            Ordering::Equal
+        );
+        assert_eq!(
+            MonomialOrder::GrLex.compare(&[0, 0], &[0, 0]),
+            Ordering::Equal
+        );
+        assert_eq!(
+            MonomialOrder::GrRevLex.compare(&[0, 0], &[0, 0]),
+            Ordering::Equal
+        );
     }
 }

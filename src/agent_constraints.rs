@@ -3,10 +3,10 @@
 //! Models agent behavior as polynomial constraint systems and solves them using
 //! Groebner bases and elimination theory.
 
+use crate::elimination::try_solve_elimination;
+use crate::groebner::groebner_basis;
 use crate::monomial_order::MonomialOrder;
 use crate::polynomial::{Polynomial, PolynomialRing};
-use crate::groebner::groebner_basis;
-use crate::elimination::try_solve_elimination;
 use serde::{Deserialize, Serialize};
 
 /// An agent behavioral constraint expressed as a polynomial equation.
@@ -163,7 +163,11 @@ pub fn solve_agent_constraints(system: &AgentConstraintSystem) -> AgentSolution 
 /// Model a simple multi-agent resource allocation as polynomial constraints.
 /// Each agent has a variable x_i representing their allocation.
 /// Constraints: sum = total, each x_i >= 0 (approximated).
-pub fn resource_allocation(num_agents: usize, total: f64, min_allocations: &[f64]) -> AgentConstraintSystem {
+pub fn resource_allocation(
+    num_agents: usize,
+    total: f64,
+    min_allocations: &[f64],
+) -> AgentConstraintSystem {
     let mut system = AgentConstraintSystem::new(
         num_agents,
         (0..num_agents).map(|i| format!("agent_{}", i)).collect(),
@@ -243,10 +247,9 @@ mod tests {
     fn test_agent_equality_constraint() {
         let mut system = AgentConstraintSystem::new(2, vec!["x".into(), "y".into()]);
         // x + y = 10
-        let poly = system.ring.from_raw(vec![
-            (1.0, vec![1, 0]),
-            (1.0, vec![0, 1]),
-        ]);
+        let poly = system
+            .ring
+            .from_raw(vec![(1.0, vec![1, 0]), (1.0, vec![0, 1])]);
         system.add_equality("x + y = 10", poly.sub(&system.ring.constant(10.0)));
         assert_eq!(system.constraints.len(), 1);
     }
@@ -255,10 +258,14 @@ mod tests {
     fn test_solve_simple_system() {
         let mut system = AgentConstraintSystem::new(2, vec!["x".into(), "y".into()]);
         // x + y = 0
-        let f1 = system.ring.from_raw(vec![(1.0, vec![1, 0]), (1.0, vec![0, 1])]);
+        let f1 = system
+            .ring
+            .from_raw(vec![(1.0, vec![1, 0]), (1.0, vec![0, 1])]);
         system.add_equality("x + y = 0", f1);
         // x - y = 0
-        let f2 = system.ring.from_raw(vec![(1.0, vec![1, 0]), (-1.0, vec![0, 1])]);
+        let f2 = system
+            .ring
+            .from_raw(vec![(1.0, vec![1, 0]), (-1.0, vec![0, 1])]);
         system.add_equality("x - y = 0", f2);
 
         let result = solve_agent_constraints(&system);
@@ -308,7 +315,9 @@ mod tests {
     #[test]
     fn test_groebner_basis_computed() {
         let mut system = AgentConstraintSystem::new(2, vec!["x".into(), "y".into()]);
-        let f1 = system.ring.from_raw(vec![(1.0, vec![1, 0]), (1.0, vec![0, 1])]);
+        let f1 = system
+            .ring
+            .from_raw(vec![(1.0, vec![1, 0]), (1.0, vec![0, 1])]);
         system.add_equality("x + y", f1);
 
         let result = solve_agent_constraints(&system);

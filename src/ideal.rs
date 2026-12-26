@@ -1,9 +1,9 @@
 //! Polynomial ideals and ideal membership testing.
 
-use serde::{Deserialize, Serialize};
-use crate::polynomial::{Polynomial, PolynomialRing};
-use crate::monomial_order::MonomialOrder;
 use crate::groebner::{reduce_by_set, try_groebner_basis};
+use crate::monomial_order::MonomialOrder;
+use crate::polynomial::{Polynomial, PolynomialRing};
+use serde::{Deserialize, Serialize};
 
 /// A polynomial ideal.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -17,11 +17,11 @@ pub struct Ideal {
 impl Ideal {
     /// Create a new ideal from generators.
     pub fn new(generators: Vec<Polynomial>, ring: PolynomialRing) -> Self {
-        let gens: Vec<Polynomial> = generators
-            .into_iter()
-            .filter(|p| !p.is_zero())
-            .collect();
-        Self { generators: gens, ring }
+        let gens: Vec<Polynomial> = generators.into_iter().filter(|p| !p.is_zero()).collect();
+        Self {
+            generators: gens,
+            ring,
+        }
     }
 
     /// The zero ideal {0}.

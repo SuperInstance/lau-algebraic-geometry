@@ -143,7 +143,11 @@ impl Polynomial {
 
     /// Total degree of the polynomial.
     pub fn total_degree(&self) -> u32 {
-        self.terms.iter().map(|t| t.total_degree()).max().unwrap_or(0)
+        self.terms
+            .iter()
+            .map(|t| t.total_degree())
+            .max()
+            .unwrap_or(0)
     }
 
     /// Collect like terms and remove near-zero coefficients.
@@ -161,7 +165,7 @@ impl Polynomial {
             .filter(|(_, (c, size))| c.is_nan() || c.abs() > 1e-10 * size)
             .map(|(exponents, (coeff, _))| Term::new(coeff, exponents))
             .collect();
-}
+    }
 
     /// Add two polynomials.
     pub fn add(&self, other: &Polynomial) -> Polynomial {
@@ -226,7 +230,7 @@ impl Polynomial {
                 val
             })
             .sum()
-}
+    }
 
     /// Check if a point is approximately a root.
     pub fn vanishes_at(&self, point: &[f64], tol: f64) -> bool {
@@ -448,9 +452,9 @@ mod tests {
     fn test_leading_term_lex() {
         let ring = ring2();
         let p = ring.from_raw(vec![
-            (1.0, vec![0, 2]),  // y^2
-            (1.0, vec![1, 0]),  // x
-            (1.0, vec![2, 0]),  // x^2
+            (1.0, vec![0, 2]), // y^2
+            (1.0, vec![1, 0]), // x
+            (1.0, vec![2, 0]), // x^2
         ]);
         let lt = p.leading_term().unwrap();
         assert_eq!(lt.exponents, vec![2, 0]); // x^2 is leading under lex
@@ -460,9 +464,9 @@ mod tests {
     fn test_leading_term_grlex() {
         let ring = PolynomialRing::new(2, MonomialOrder::GrLex);
         let p = ring.from_raw(vec![
-            (1.0, vec![2, 0]),  // x^2, deg 2
-            (1.0, vec![1, 1]),  // x*y, deg 2
-            (1.0, vec![0, 3]),  // y^3, deg 3
+            (1.0, vec![2, 0]), // x^2, deg 2
+            (1.0, vec![1, 1]), // x*y, deg 2
+            (1.0, vec![0, 3]), // y^3, deg 3
         ]);
         let lt = p.leading_term().unwrap();
         assert_eq!(lt.exponents, vec![0, 3]); // y^3 has highest degree

@@ -19,7 +19,11 @@ pub fn elimination_ideal(generators: &[Polynomial], l: usize) -> Vec<Polynomial>
     match try_groebner_basis(generators, MonomialOrder::Lex) {
         Ok(gb) => gb
             .into_iter()
-            .filter(|p| p.terms.iter().all(|t| t.exponents[..l].iter().all(|&e| e == 0)))
+            .filter(|p| {
+                p.terms
+                    .iter()
+                    .all(|t| t.exponents[..l].iter().all(|&e| e == 0))
+            })
             .collect(),
         Err(_) => vec![Polynomial::constant(f64::NAN, num_vars, MonomialOrder::Lex)],
     }
@@ -143,7 +147,9 @@ pub fn try_solve_elimination(
         let here: Vec<&Polynomial> = gb
             .iter()
             .filter(|p| {
-                p.terms.iter().all(|t| t.exponents[..var].iter().all(|&e| e == 0))
+                p.terms
+                    .iter()
+                    .all(|t| t.exponents[..var].iter().all(|&e| e == 0))
                     && p.terms.iter().any(|t| t.exponents[var] > 0)
             })
             .collect();
@@ -248,10 +254,7 @@ mod tests {
             (1.0, vec![0, 1, 0]),
             (1.0, vec![0, 0, 1]),
         ]);
-        let f2 = ring.from_raw(vec![
-            (1.0, vec![0, 1, 0]),
-            (1.0, vec![0, 0, 1]),
-        ]);
+        let f2 = ring.from_raw(vec![(1.0, vec![0, 1, 0]), (1.0, vec![0, 0, 1])]);
         let elim = elimination_ideal(&[f1, f2], 1);
         // After eliminating x, should have something in y, z
         for p in &elim {
@@ -278,7 +281,7 @@ mod tests {
         let ring = ring2();
         let f1 = ring.from_raw(vec![(1.0, vec![1, 0]), (1.0, vec![0, 1])]); // x + y
         let f2 = ring.from_raw(vec![(1.0, vec![1, 0]), (-1.0, vec![0, 1])]); // x - y
-        // x=0, y=0 can extend
+                                                                             // x=0, y=0 can extend
         assert!(can_extend(&[f1, f2], 1, &[0.0]));
     }
 }

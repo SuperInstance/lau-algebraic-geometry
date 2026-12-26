@@ -59,8 +59,6 @@ pub fn s_polynomial(f: &Polynomial, g: &Polynomial) -> Polynomial {
     s
 }
 
-
-
 /// Divide `f` by the polynomials in `g`: returns quotients and remainder.
 /// If the division exceeds its step limit the remainder is a NaN constant.
 pub fn reduce_by_set(f: &Polynomial, g: &[Polynomial]) -> (Vec<Polynomial>, Polynomial) {
@@ -168,7 +166,11 @@ pub fn try_groebner_basis(
         let (Some(a), Some(b)) = (basis[i].leading_term(), basis[j].leading_term()) else {
             continue;
         };
-        if a.exponents.iter().zip(&b.exponents).all(|(&x, &y)| x == 0 || y == 0) {
+        if a.exponents
+            .iter()
+            .zip(&b.exponents)
+            .all(|(&x, &y)| x == 0 || y == 0)
+        {
             continue;
         }
         let s = s_polynomial(&basis[i], &basis[j]);
@@ -215,9 +217,10 @@ fn reduce_groebner_basis(basis: &mut Vec<Polynomial>) {
         let lt_i = basis[i].leading_monomial();
         let redundant = lt_i.as_ref().is_some_and(|lm_i| {
             let lead_i = Term::new(1.0, lm_i.clone());
-            basis.iter().enumerate().any(|(j, q)| {
-                i != j && q.leading_term().is_some_and(|lt_j| lt_j.divides(&lead_i))
-            })
+            basis
+                .iter()
+                .enumerate()
+                .any(|(j, q)| i != j && q.leading_term().is_some_and(|lt_j| lt_j.divides(&lead_i)))
         });
         if redundant {
             basis.remove(i);

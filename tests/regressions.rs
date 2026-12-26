@@ -8,7 +8,10 @@ use lau_algebraic_geometry::*;
 struct Rng(u64);
 impl Rng {
     fn int(&mut self, n: i64) -> f64 {
-        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         (((self.0 >> 33) % (2 * n as u64 + 1)) as i64 - n) as f64
     }
 }
@@ -37,7 +40,10 @@ fn solver_finds_every_root() {
         }
     }
     let one = r.constant(1.0);
-    assert_eq!(solve_elimination(&[x.mul(&x).sub(&one), y.sub(&one)], 2).len(), 2);
+    assert_eq!(
+        solve_elimination(&[x.mul(&x).sub(&one), y.sub(&one)], 2).len(),
+        2
+    );
     assert!(try_solve_elimination(&[x.sub(&y)], 2).is_err());
 }
 
