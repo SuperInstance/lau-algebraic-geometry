@@ -1,213 +1,209 @@
 //! Elimination theory: elimination ideals, extension theorem.
 
+use crate::groebner::try_groebner_basis;
 use crate::monomial_order::MonomialOrder;
 use crate::polynomial::Polynomial;
-use crate::groebner::groebner_basis;
 
-/// Compute the l-th elimination ideal I_l = I ∩ k[x_{l+1}, ..., x_n].
-/// Uses lex order Groebner basis and selects polynomials not involving x_0, ..., x_{l-1}.
+const MAX_SOLUTIONS: usize = 1024;
+
+/// Lex Groebner basis of the `l`-th elimination ideal (without the first `l`
+/// variables). If it cannot be computed, the single element is a NaN constant.
 pub fn elimination_ideal(generators: &[Polynomial], l: usize) -> Vec<Polynomial> {
-    if generators.is_empty() {
+    let Some(first) = generators.first() else {
         return vec![];
-    }
-    let num_vars = generators[0].num_vars;
+    };
+    let num_vars = first.num_vars;
     if l >= num_vars {
         return vec![];
     }
-
-    // Compute Groebner basis with lex order (required for elimination)
-    let gb = groebner_basis(generators, MonomialOrder::Lex);
-
-    // Select elements that don't involve x_0, ..., x_{l-1}
-    gb.into_iter()
-        .filter(|p| {
-            p.terms.iter().all(|term| {
-                term.exponents[..l].iter().all(|&e| e == 0)
-            })
-        })
-        .collect()
+    match try_groebner_basis(generators, MonomialOrder::Lex) {
+        Ok(gb) => gb
+            .into_iter()
+            .filter(|p| p.terms.iter().all(|t| t.exponents[..l].iter().all(|&e| e == 0)))
+            .collect(),
+        Err(_) => vec![Polynomial::constant(f64::NAN, num_vars, MonomialOrder::Lex)],
+    }
 }
 
-/// Extension theorem check: given a partial solution (x_{l+1}, ..., x_n),
-/// check if it can be extended to a full solution.
-/// For the simplified version, we check if the partial solution satisfies the elimination ideal.
-pub fn can_extend(
-    generators: &[Polynomial],
-    l: usize,
-    partial_point: &[f64],
-) -> bool {
-    if generators.is_empty() {
+/// Whether `partial_point` (the variables after the first `l`) lies on the
+/// variety of the elimination ideal. Needed for it to extend to a solution,
+/// but not enough: see the Extension Theorem.
+pub fn can_extend(generators: &[Polynomial], l: usize, partial_point: &[f64]) -> bool {
+    let Some(first) = generators.first() else {
         return true;
+    };
+    let num_vars = first.num_vars;
+    if l >= num_vars || partial_point.len() != num_vars - l {
+        return false;
     }
-    let num_vars = generators[0].num_vars;
-    let elim = elimination_ideal(generators, l);
-
-    // Check that the partial point satisfies all elimination ideal polynomials
-    elim.iter().all(|p| {
-        let mut full_point = vec![0.0; num_vars];
-        full_point[l..].copy_from_slice(partial_point);
-        p.evaluate(&full_point).abs() < 1e-8
-    })
+    let mut full = vec![0.0; num_vars];
+    full[l..].copy_from_slice(partial_point);
+    elimination_ideal(generators, l)
+        .iter()
+        .all(|p| p.evaluate(&full).abs() < 1e-8)
 }
 
-/// Solve a polynomial system using elimination.
-/// Returns approximate solutions by back-substitution through elimination ideals.
-pub fn solve_elimination(generators: &[Polynomial], num_vars: usize) -> Vec<Vec<f64>> {
-    if generators.is_empty() || num_vars == 0 {
-        return vec![];
+fn value(c: &[f64], x: f64) -> (f64, f64) {
+    // p(x) and the size of its terms, for a relative zero test.
+    c.iter()
+        .rev()
+        .fold((0.0, 0.0), |(v, s), &a| (v * x + a, s * x.abs() + a.abs()))
+}
+
+/// All real roots of `c[0] + c[1] x + ...`, separated by the roots of the
+/// derivative.
+fn real_roots(c: &[f64]) -> Vec<f64> {
+    let top = c.iter().fold(0.0f64, |m, a| m.max(a.abs()));
+    let mut c = c.to_vec();
+    while c.last().is_some_and(|a| a.abs() <= 1e-12 * top) {
+        c.pop();
     }
+    match c.len() {
+        0 | 1 => return vec![],
+        2 => return vec![-c[0] / c[1]],
+        _ => {}
+    }
+    let lead = c[c.len() - 1];
+    let bound = 1.0 + c.iter().fold(0.0f64, |m, a| m.max((a / lead).abs()));
+    let derivative: Vec<f64> = (1..c.len()).map(|i| i as f64 * c[i]).collect();
+    let critical = real_roots(&derivative);
+    let mut ends = vec![-bound];
+    ends.extend(critical.iter().copied().filter(|x| x.abs() < bound));
+    ends.push(bound);
 
-    // Work through elimination ideals from last variable to first
-    let gb = groebner_basis(generators, MonomialOrder::Lex);
+    let mut roots = Vec::new();
+    for w in ends.windows(2) {
+        let (mut a, mut b) = (w[0], w[1]);
+        let sign = value(&c, a).0;
+        if sign * value(&c, b).0 < 0.0 {
+            for _ in 0..200 {
+                let mid = 0.5 * (a + b);
+                if value(&c, mid).0 * sign > 0.0 {
+                    a = mid;
+                } else {
+                    b = mid;
+                }
+            }
+            roots.push(0.5 * (a + b));
+        }
+    }
+    // Roots of even multiplicity touch zero at a critical point.
+    for &x in &critical {
+        let (v, size) = value(&c, x);
+        if v.abs() <= 1e-9 * size {
+            roots.push(x);
+        }
+    }
+    roots.sort_by(f64::total_cmp);
+    roots.dedup_by(|a, b| (*a - *b).abs() <= 1e-6 * (1.0 + b.abs()));
+    roots
+}
 
-    // Find polynomials in only the last variable
-    let last_var_polys: Vec<&Polynomial> = gb
+fn satisfied(p: &Polynomial, point: &[f64]) -> bool {
+    let size: f64 = p
+        .terms
         .iter()
-        .filter(|p| {
-            p.terms.iter().all(|term| {
-                term.exponents[..num_vars - 1].iter().all(|&e| e == 0)
-            })
+        .map(|t| {
+            let mut one = p.clone();
+            one.terms = vec![t.clone()];
+            one.evaluate(point).abs()
         })
-        .collect();
+        .sum();
+    p.evaluate(point).abs() <= 1e-6 * size.max(1.0)
+}
 
-    if last_var_polys.is_empty() {
-        // No constraint on last variable, might be infinite solutions
-        return vec![];
+/// All real solutions of a system with finitely many complex solutions, by a
+/// Lex basis and back-substitution. Errors when the solutions are not finitely
+/// many, when the basis cannot be computed, or past the limits. Clustered or
+/// ill-conditioned roots can be missed.
+pub fn try_solve_elimination(
+    generators: &[Polynomial],
+    num_vars: usize,
+) -> Result<Vec<Vec<f64>>, String> {
+    if generators.is_empty() || num_vars == 0 || generators[0].num_vars != num_vars {
+        return Err("need equations in num_vars variables".into());
+    }
+    let gb = try_groebner_basis(generators, MonomialOrder::Lex)?;
+    let leads: Vec<Vec<u32>> = gb.iter().filter_map(|p| p.leading_monomial()).collect();
+    if leads.iter().any(|m| m.iter().all(|&e| e == 0)) {
+        return Ok(vec![]); // the basis holds 1: no solutions at all
+    }
+    let pure = |v: usize| {
+        leads
+            .iter()
+            .any(|m| m[v] > 0 && m.iter().enumerate().all(|(i, &e)| i == v || e == 0))
+    };
+    if !(0..num_vars).all(pure) {
+        return Err("not finitely many solutions".into());
     }
 
-    // Find approximate roots of univariate polynomial in last variable
-    let last_poly = last_var_polys[0];
-    let roots = find_approx_roots(last_poly, num_vars - 1, -10.0, 10.0, 200);
-
-    // For each root, try to extend
-    let mut solutions = Vec::new();
-    for root_val in roots {
-        let mut point = vec![0.0; num_vars];
-        point[num_vars - 1] = root_val;
-
-        // Back-substitute: for each variable from n-2 down to 0
-        for var_idx in (0..num_vars - 1).rev() {
-            let var_polys: Vec<&Polynomial> = gb
+    let mut partial = vec![vec![0.0f64; num_vars]];
+    for var in (0..num_vars).rev() {
+        // Basis elements in this variable and later ones only.
+        let here: Vec<&Polynomial> = gb
+            .iter()
+            .filter(|p| {
+                p.terms.iter().all(|t| t.exponents[..var].iter().all(|&e| e == 0))
+                    && p.terms.iter().any(|t| t.exponents[var] > 0)
+            })
+            .collect();
+        let mut extended = Vec::new();
+        for point in &partial {
+            // Substitute the known values: one polynomial in `var` each.
+            let univariate: Vec<Vec<f64>> = here
                 .iter()
-                .filter(|p| {
-                    p.terms.iter().all(|term| {
-                        term.exponents[..var_idx].iter().all(|&e| e == 0)
-                            && term.exponents[var_idx..].iter().any(|&e| e > 0)
-                    })
+                .map(|p| {
+                    let degree = p.terms.iter().map(|t| t.exponents[var]).max().unwrap_or(0);
+                    let mut c = vec![0.0; degree as usize + 1];
+                    let mut size = vec![0.0; degree as usize + 1];
+                    for t in &p.terms {
+                        let mut v: f64 = t.coeff;
+                        for (x, &e) in point.iter().zip(&t.exponents).skip(var + 1) {
+                            v *= x.powi(e as i32);
+                        }
+                        c[t.exponents[var] as usize] += v;
+                        size[t.exponents[var] as usize] += v.abs();
+                    }
+                    for (c, size) in c.iter_mut().zip(size) {
+                        if c.abs() <= 1e-7 * size {
+                            *c = 0.0;
+                        }
+                    }
+                    c
                 })
                 .collect();
-
-            if let Some(vp) = var_polys.first() {
-                // Try to find root for this variable given known values
-                let candidates = find_approx_roots_partial(vp, var_idx, &point, -10.0, 10.0, 200);
-                if let Some(&val) = candidates.first() {
-                    point[var_idx] = val;
+            // The lowest degree that did not vanish gives the candidates.
+            let degree = |c: &Vec<f64>| c.iter().rposition(|&a| a != 0.0);
+            let Some(best) = univariate
+                .iter()
+                .filter(|c| degree(c).is_some())
+                .min_by_key(|c| degree(c))
+            else {
+                return Err("lost precision during back-substitution".into());
+            };
+            if degree(best) > Some(64) {
+                return Err("degree above 64".into());
+            }
+            for root in real_roots(best) {
+                let mut next = point.clone();
+                next[var] = root;
+                if here.iter().all(|p| satisfied(p, &next)) {
+                    extended.push(next);
                 }
             }
         }
-
-        // Verify the solution
-        let is_valid = generators.iter().all(|g| g.evaluate(&point).abs() < 1e-6);
-        if is_valid {
-            solutions.push(point);
+        if extended.len() > MAX_SOLUTIONS {
+            return Err("too many solutions".into());
         }
+        partial = extended;
     }
-
-    solutions
+    partial.retain(|p| generators.iter().all(|g| satisfied(g, p)));
+    Ok(partial)
 }
 
-/// Find approximate roots of a univariate polynomial (in variable var_idx) by bisection.
-fn find_approx_roots(poly: &Polynomial, var_idx: usize, lo: f64, hi: f64, steps: usize) -> Vec<f64> {
-    let step = (hi - lo) / steps as f64;
-    let mut roots = Vec::new();
-    let mut prev_val = {
-        let mut point = vec![0.0; poly.num_vars];
-        point[var_idx] = lo;
-        poly.evaluate(&point)
-    };
-
-    for i in 1..=steps {
-        let x = lo + i as f64 * step;
-        let mut point = vec![0.0; poly.num_vars];
-        point[var_idx] = x;
-        let val = poly.evaluate(&point);
-
-        if val.abs() < 1e-10 {
-            roots.push(x);
-        } else if prev_val * val < 0.0 {
-            // Sign change, bisect
-            let root = bisect(poly, var_idx, x - step, x, 50);
-            roots.push(root);
-        }
-        prev_val = val;
-    }
-
-    roots
-}
-
-/// Find approximate root given partial point values.
-fn find_approx_roots_partial(
-    poly: &Polynomial,
-    var_idx: usize,
-    point: &[f64],
-    lo: f64,
-    hi: f64,
-    steps: usize,
-) -> Vec<f64> {
-    let step = (hi - lo) / steps as f64;
-    let mut roots = Vec::new();
-    let eval_at = |x: f64| -> f64 {
-        let mut p = point.to_vec();
-        p[var_idx] = x;
-        poly.evaluate(&p)
-    };
-
-    let mut prev_val = eval_at(lo);
-
-    for i in 1..=steps {
-        let x = lo + i as f64 * step;
-        let val = eval_at(x);
-
-        if val.abs() < 1e-10 {
-            roots.push(x);
-        } else if prev_val * val < 0.0 {
-            let mut a = x - step;
-            let mut b = x;
-            for _ in 0..50 {
-                let mid = (a + b) / 2.0;
-                let mid_val = eval_at(mid);
-                if mid_val * eval_at(a) < 0.0 {
-                    b = mid;
-                } else {
-                    a = mid;
-                }
-            }
-            roots.push((a + b) / 2.0);
-        }
-        prev_val = val;
-    }
-
-    roots
-}
-
-fn bisect(poly: &Polynomial, var_idx: usize, lo: f64, hi: f64, iters: usize) -> f64 {
-    let mut a = lo;
-    let mut b = hi;
-    for _ in 0..iters {
-        let mid = (a + b) / 2.0;
-        let mut point = vec![0.0; poly.num_vars];
-        point[var_idx] = mid;
-        let mid_val = poly.evaluate(&point);
-
-        let mut point_a = vec![0.0; poly.num_vars];
-        point_a[var_idx] = a;
-        if mid_val * poly.evaluate(&point_a) < 0.0 {
-            b = mid;
-        } else {
-            a = mid;
-        }
-    }
-    (a + b) / 2.0
+/// [`try_solve_elimination`], with every failure as an empty list.
+pub fn solve_elimination(generators: &[Polynomial], num_vars: usize) -> Vec<Vec<f64>> {
+    try_solve_elimination(generators, num_vars).unwrap_or_default()
 }
 
 #[cfg(test)]

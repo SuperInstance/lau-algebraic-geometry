@@ -1,7 +1,7 @@
 //! Multivariate polynomials over a field (rationals via f64 approximations for simplicity).
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::monomial_order::MonomialOrder;
@@ -20,7 +20,7 @@ impl Term {
 
     /// Total degree of this term.
     pub fn total_degree(&self) -> u32 {
-        self.exponents.iter().sum()
+        self.exponents.iter().fold(0, |d, &e| d.saturating_add(e))
     }
 
     /// Multiply two terms (add exponents, multiply coefficients).
@@ -29,7 +29,7 @@ impl Term {
             .exponents
             .iter()
             .zip(other.exponents.iter())
-            .map(|(a, b)| a + b)
+            .map(|(a, b)| a.saturating_add(*b))
             .collect();
         Term::new(self.coeff * other.coeff, exponents)
     }
@@ -48,7 +48,7 @@ impl Term {
             .exponents
             .iter()
             .zip(self.exponents.iter())
-            .map(|(a, b)| a - b)
+            .map(|(a, b)| a.saturating_sub(*b))
             .collect();
         Term::new(other.coeff / self.coeff, exponents)
     }
@@ -78,7 +78,7 @@ impl Polynomial {
 
     /// Create a constant polynomial.
     pub fn constant(c: f64, num_vars: usize, order: MonomialOrder) -> Self {
-        if c.abs() < 1e-12 {
+        if c == 0.0 {
             return Self::zero(num_vars, order);
         }
         Self {
@@ -91,7 +91,7 @@ impl Polynomial {
     /// Create a polynomial from a single term.
     pub fn from_term(term: Term, num_vars: usize, order: MonomialOrder) -> Self {
         let mut p = Self::zero(num_vars, order);
-        if term.coeff.abs() > 1e-12 {
+        if term.coeff != 0.0 {
             p.terms.push(term);
         }
         p
@@ -99,6 +99,10 @@ impl Polynomial {
 
     /// Create a polynomial representing a single variable x_i.
     pub fn variable(var_index: usize, num_vars: usize, order: MonomialOrder) -> Self {
+        // No such variable: a NaN constant marks the result as unusable.
+        if var_index >= num_vars {
+            return Self::constant(f64::NAN, num_vars, order);
+        }
         let mut exp = vec![0u32; num_vars];
         exp[var_index] = 1;
         Self {
@@ -144,16 +148,20 @@ impl Polynomial {
 
     /// Collect like terms and remove near-zero coefficients.
     pub fn simplify(&mut self) {
-        let mut map: HashMap<Vec<u32>, f64> = HashMap::new();
+        // A sum is zero when it cancels to rounding error of its own parts,
+        // so small coefficients are kept. NaN is kept, never dropped.
+        let mut map: BTreeMap<Vec<u32>, (f64, f64)> = BTreeMap::new();
         for term in self.terms.drain(..) {
-            *map.entry(term.exponents).or_insert(0.0) += term.coeff;
+            let entry = map.entry(term.exponents).or_insert((0.0, 0.0));
+            entry.0 += term.coeff;
+            entry.1 += term.coeff.abs();
         }
         self.terms = map
             .into_iter()
-            .filter(|(_, c)| c.abs() > 1e-12)
-            .map(|(exponents, coeff)| Term::new(coeff, exponents))
+            .filter(|(_, (c, size))| c.is_nan() || c.abs() > 1e-10 * size)
+            .map(|(exponents, (coeff, _))| Term::new(coeff, exponents))
             .collect();
-    }
+}
 
     /// Add two polynomials.
     pub fn add(&self, other: &Polynomial) -> Polynomial {
@@ -196,7 +204,7 @@ impl Polynomial {
                 .terms
                 .iter()
                 .map(|t| Term::new(t.coeff * c, t.exponents.clone()))
-                .filter(|t| t.coeff.abs() > 1e-12)
+                .filter(|t| t.coeff != 0.0)
                 .collect(),
             num_vars: self.num_vars,
             order: self.order,
@@ -210,12 +218,15 @@ impl Polynomial {
             .map(|term| {
                 let mut val = term.coeff;
                 for (i, &e) in term.exponents.iter().enumerate() {
-                    val *= point[i].powi(e as i32);
+                    if e > 0 {
+                        let x = point.get(i).copied().unwrap_or(f64::NAN);
+                        val *= x.powi(i32::try_from(e).unwrap_or(i32::MAX));
+                    }
                 }
                 val
             })
             .sum()
-    }
+}
 
     /// Check if a point is approximately a root.
     pub fn vanishes_at(&self, point: &[f64], tol: f64) -> bool {
@@ -272,7 +283,7 @@ impl fmt::Display for Polynomial {
         let mut parts = Vec::new();
         for term in &self.terms {
             let mut s = String::new();
-            if term.coeff.abs() > 1e-12 {
+            if term.coeff != 0.0 {
                 let has_vars = term.exponents.iter().any(|&e| e > 0);
                 if !has_vars {
                     s.push_str(&format!("{}", term.coeff));
@@ -326,7 +337,7 @@ impl PolynomialRing {
         let var_names = if num_vars <= default_names.len() {
             default_names
         } else {
-            (0..num_vars).map(|i| format!("x{}", i)).collect()
+            (0..num_vars.min(4096)).map(|i| format!("x{}", i)).collect()
         };
         Self {
             num_vars,
@@ -351,7 +362,7 @@ impl PolynomialRing {
     pub fn from_raw(&self, terms: Vec<(f64, Vec<u32>)>) -> Polynomial {
         let mut p = Polynomial::zero(self.num_vars, self.order);
         for (coeff, exp) in terms {
-            if coeff.abs() > 1e-12 {
+            if coeff != 0.0 {
                 p.terms.push(Term::new(coeff, exp));
             }
         }

@@ -6,17 +6,19 @@ Part of the [PLATO/LAU](https://github.com/SuperInstance) ecosystem.
 
 ---
 
+A small special case: textbook algorithms in **floating point**, for small, well-scaled systems. Rounding can change an answer, so treat results as numerical evidence, not proof. Hard inputs stop at size limits and report "not computed".
+
 ## What This Does
 
 `lau-algebraic-geometry` implements the core algorithms of computational algebraic geometry:
 
-- **Multivariate polynomials** — arithmetic, evaluation, division, homogenization over ℚ (f64)
+- **Multivariate polynomials** — arithmetic, evaluation, division, homogenization in f64
 - **Monomial orderings** — lex, grlex, grevlex with full comparison
 - **Polynomial ideals** — creation, membership testing, sum, product, intersection, equality
 - **Gröbner bases** — Buchberger's algorithm with S-polynomials, reduction, and minimization
 - **Affine and projective varieties** — point membership, dimension, Jacobians, singular points, union, intersection
-- **Elimination theory** — elimination ideals, extension theorem, back-substitution solver
-- **Bézout's theorem** — intersection counting and approximate intersection finding with Newton refinement
+- **Elimination theory** — elimination ideals, a necessary condition for extension, back-substitution solver
+- **Bézout's theorem** — the degree bound, and real intersection points by elimination
 - **Agent constraint solving** — model behavioral constraints as polynomial systems and solve them
 
 This is the mathematical backbone that lets the PLATO platform reason about conservation laws, agent interactions, and constraint satisfaction algebraically.
@@ -27,12 +29,12 @@ This is the mathematical backbone that lets the PLATO platform reason about cons
 
 > **Geometry is computation.** Algebraic varieties encode the solution sets of polynomial systems; Gröbner bases give us an algorithmic handle on them.
 
-Instead of treating agent constraints as ad-hoc linear systems, `lau-algebraic-geometry` models them as polynomial ideals and uses elimination theory to solve them exactly (or approximately when the system is non-trivial). This means:
+Instead of treating agent constraints as ad-hoc linear systems, `lau-algebraic-geometry` models them as polynomial ideals and uses elimination theory to solve them numerically. This means:
 
 1. **Conservation laws** become polynomial equations (e.g., x₁ + x₂ + x₃ = E)
 2. **Agent interactions** become ideal intersections (joint constraints = shared zero sets)
-3. **Solvability** is checked via Gröbner basis computation (consistent iff 1 ∉ ideal)
-4. **Degrees of freedom** are read off from elimination ideals and dimension heuristics
+3. **Solvability** is checked via Gröbner basis computation (1 in the basis means no solutions, up to rounding)
+4. **Degrees of freedom** come from the leading monomials of a Gröbner basis
 
 ---
 
@@ -46,7 +48,7 @@ Or in `Cargo.toml`:
 
 ```toml
 [dependencies]
-lau-algebraic-geometry = "0.1"
+lau-algebraic-geometry = "0.2"
 ```
 
 Requires **Rust 2021 edition**. Dependencies: `serde`, `nalgebra`.
@@ -59,7 +61,6 @@ Requires **Rust 2021 edition**. Dependencies: `serde`, `nalgebra`.
 
 ```rust
 use lau_algebraic_geometry::*;
-use lau_algebraic_geometry::monomial_order::MonomialOrder;
 
 let ring = PolynomialRing::new(2, MonomialOrder::Lex);
 
@@ -77,6 +78,8 @@ assert!(!p.vanishes_at(&[2.0, 0.0], 1e-10)); // 2² - 1 ≠ 0
 ### Polynomial Arithmetic
 
 ```rust
+use lau_algebraic_geometry::*;
+let ring = PolynomialRing::new(2, MonomialOrder::Lex);
 let x = ring.variable(0);
 let y = ring.variable(1);
 
@@ -91,8 +94,10 @@ assert!((prod.evaluate(&[2.0, 0.0]) - 3.0).abs() < 1e-10);
 ### Ideals and Membership
 
 ```rust
+use lau_algebraic_geometry::*;
+let ring = PolynomialRing::new(2, MonomialOrder::Lex);
 // Ideal I = <x, y>
-let ideal = Ideal::new(vec![x, y], ring.clone());
+let ideal = Ideal::new(vec![ring.variable(0), ring.variable(1)], ring.clone());
 
 // x*y ∈ I? Yes.
 let xy = ring.from_raw(vec![(1.0, vec![1, 1])]);
@@ -108,6 +113,8 @@ assert!(!ideal.contains(&ring.from_raw(vec![
 ### Gröbner Bases
 
 ```rust
+use lau_algebraic_geometry::*;
+let ring = PolynomialRing::new(2, MonomialOrder::Lex);
 // I = <x² - 1, xy - 1>
 let f = ring.from_raw(vec![(1.0, vec![2, 0]), (-1.0, vec![0, 0])]);
 let g = ring.from_raw(vec![(1.0, vec![1, 1]), (-1.0, vec![0, 0])]);
@@ -119,6 +126,8 @@ assert!(groebner::is_groebner_basis(&gb));
 ### Varieties
 
 ```rust
+use lau_algebraic_geometry::*;
+let ring = PolynomialRing::new(2, MonomialOrder::Lex);
 // V(x² - 1) — the points x=±1
 let v = AffineVariety::new(vec![
     ring.from_raw(vec![(1.0, vec![2, 0]), (-1.0, vec![0, 0])])
@@ -191,7 +200,7 @@ Multivariate polynomial stored as a `Vec<Term>` with monomial ordering.
 | `leading_coefficient()` | Coefficient of leading term |
 | `total_degree()` | Maximum total degree across terms |
 | `is_zero()` | Empty or all coefficients zero |
-| `simplify()` | Collect like terms, remove near-zero |
+| `simplify()` | Collect like terms, remove sums that cancel to rounding error |
 | `is_homogeneous()` | All terms have same total degree |
 | `homogenize()` | Add homogenizing variable to make homogeneous |
 | `divide_by_term(&divisor)` | Exact division by a single term |
@@ -227,25 +236,26 @@ A polynomial ideal ⟨f₁, ..., fₖ⟩.
 |---|---|
 | `new(generators, ring)` | Create from generators (zeros filtered) |
 | `zero(ring)` | The zero ideal {0} |
-| `contains(&f)` | Ideal membership via Gröbner basis reduction |
+| `contains(&f)` | Ideal membership via Gröbner basis reduction (false if not computed) |
 | `sum(&other)` | I + J = ⟨gens(I) ∪ gens(J)⟩ |
 | `product(&other)` | I · J = ⟨fᵢgⱼ⟩ |
 | `intersection(&other)` | I ∩ J via auxiliary variable elimination |
 | `contains_ideal(&other)` | I ⊇ J (every generator of J in I) |
 | `equals(&other)` | I = J (mutual containment) |
-| `radical_contains(&f, max_power)` | Simplified radical membership: check fᵐ ∈ I |
+| `radical_contains(&f, max_power)` | Check fᵐ ∈ I for m up to max_power (at most 64) |
 
 ### `groebner` Module
 
 | Function | Description |
 |---|---|
 | `s_polynomial(&f, &g)` | S-polynomial of two polynomials |
-| `groebner_basis(&gens, order)` | Buchberger's algorithm → reduced Gröbner basis |
+| `try_groebner_basis(&gens, order)` | Buchberger's algorithm → reduced Gröbner basis, or an error |
+| `groebner_basis(&gens, order)` | The same, with an error as an empty vector |
 | `is_groebner_basis(&basis)` | Verify all S-polynomials reduce to 0 |
 | `reduce_by_set(&f, &g)` | Multivariate division → (quotients, remainder) |
 | `normal_form(&f, &gb)` | Normal form of f w.r.t. Gröbner basis |
 
-**Algorithm:** Buchberger's algorithm with S-polynomial criterion, monic normalization, redundancy removal, and tail reduction. Capped at 500 iterations.
+**Algorithm:** Buchberger's algorithm with S-polynomial criterion, monic normalization, redundancy removal, and tail reduction. Limits: 128 basis elements, 2000 terms, degree 200.
 
 ### `variety` Module
 
@@ -256,9 +266,9 @@ Zero set V(f₁, ..., fₖ) in affine space 𝔸ⁿ.
 |---|---|
 | `new(equations, ring)` | Create from defining polynomials |
 | `contains_point(&point, tol)` | All equations vanish at point |
-| `dimension()` | Heuristic dimension (n - #equations, clamped) |
-| `jacobian_at(&point)` | Numerical Jacobian matrix |
-| `is_singular_point(&point, tol)` | Check if Jacobian vanishes at a point on V |
+| `dimension()` | Dimension over ℂ from leading monomials; None if empty or not computed |
+| `jacobian_at(&point)` | Jacobian matrix |
+| `is_singular_point(&point, tol)` | Jacobian rank below the codimension |
 | `union(&other)` | V(I) ∪ V(J) = V(I·J) |
 | `intersection(&other)` | V(I) ∩ V(J) = V(I+J) |
 
@@ -269,28 +279,28 @@ Zero set in projective space ℙⁿ from homogeneous equations.
 |---|---|
 | `from_affine(&eqs, &ring)` | Homogenize affine equations |
 | `is_well_defined()` | All equations are homogeneous |
-| `degree()` | Product of defining equation degrees |
-| `dimension()` | Heuristic projective dimension |
+| `degree()` | Product of the degrees (the degree only for a complete intersection) |
+| `dimension()` | Projective dimension over ℂ |
 
 #### `vanishing_ideal`
-`vanishing_ideal(&points, &ring) → Ideal` — constructs the ideal of polynomials vanishing at all given points: for each variable xᵢ, generates Π(xᵢ - pⱼᵢ).
+`vanishing_ideal(&points, &ring) → Ideal` — constructs the ideal of polynomials vanishing at all given points: the intersection of the ideals of the single points (at most 16).
 
 ### `elimination` Module
 
 | Function | Description |
 |---|---|
 | `elimination_ideal(&gens, l)` | l-th elimination ideal I ∩ k[xₗ₊₁, ..., xₙ] via lex Gröbner basis |
-| `can_extend(&gens, l, &partial)` | Extension theorem: can partial solution extend to full? |
-| `solve_elimination(&gens, n)` | Solve by elimination + back-substitution + bisection root finding |
+| `can_extend(&gens, l, &partial)` | Is the partial point on the elimination variety? Necessary, not sufficient |
+| `solve_elimination(&gens, n)` | All real solutions when there are finitely many; empty on failure (`try_solve_elimination` says why) |
 
 ### `bezout` Module
 
 | Function | Description |
 |---|---|
 | `bezout_count(&f, &g)` | Bézout bound: deg(f) × deg(g) |
-| `find_intersections(&f, &g, range, resolution)` | Approximate intersection points via grid search + Newton refinement |
-| `intersection_multiplicity(&f, &g, point)` | Simplified multiplicity at a point |
-| `verify_bezout(&f, &g, range, resolution)` | Count intersections and compare to Bézout bound |
+| `find_intersections(&f, &g, range, resolution)` | Real intersection points in the box, by elimination |
+| `intersection_multiplicity(&f, &g, point)` | 1 if transverse, else 0 (not computed) |
+| `verify_bezout(&f, &g, range, resolution)` | `verified` only when the bound is reached by transverse real points |
 
 ### `agent_constraints` Module
 
@@ -304,19 +314,20 @@ Model agent behavior as polynomial constraints.
 | `add_resource_constraint(&coeffs, limit, desc)` | Add Σ cᵢxᵢ = limit |
 | `satisfies(&point, tol)` | Check if a point satisfies all constraints |
 
-#### `ConstraintSolution`
+#### `AgentSolution`
 | Field | Description |
 |---|---|
-| `solutions` | Approximate solution points |
-| `groebner_basis` | Gröbner basis of the constraint ideal |
-| `consistent` | Whether the system has solutions |
-| `num_solutions_found` | Count of approximate solutions |
+| `solutions` | Approximate real solution points |
+| `groebner_basis` | Gröbner basis of the equations |
+| `consistent` | A solution was found |
+| `complete` | `solutions` is the whole set; if false, an empty list shows nothing |
+| `num_solutions` | Count of solutions |
 
-#### `solve_agent_constraints(&system) → ConstraintSolution`
-Solves the system via Gröbner basis + elimination.
+#### `solve_agent_constraints(&system) → AgentSolution`
+Solves the equations via Gröbner basis + elimination and filters by the inequalities.
 
 #### Pre-built systems
-- `resource_allocation(n, total, per_agent)` — distributive resource constraints
+- `resource_allocation(n, total, per_agent)` — one total, and a minimum (an inequality) per agent
 - `production_constraints(n, powers, input, output)` — production function constraints
 
 ---
@@ -325,7 +336,7 @@ Solves the system via Gröbner basis + elimination.
 
 ### Buchberger's Algorithm
 
-```
+```text
 Input: generators {f₁, ..., fₖ}
 Output: reduced Gröbner basis G
 
@@ -341,7 +352,7 @@ Output: reduced Gröbner basis G
 
 ### S-Polynomial
 
-```
+```text
 S(f, g) = (LCM(LM(f), LM(g)) / LT(f)) · f − (LCM(LM(f), LM(g)) / LT(g)) · g
 ```
 
@@ -351,7 +362,7 @@ This cancels the leading terms, exposing potential new relations.
 
 Given ideal I ⊂ k[x₁, ..., xₙ] with lex-order Gröbner basis G:
 
-```
+```text
 I ∩ k[xₗ₊₁, ..., xₙ] = { g ∈ G : g involves only xₗ₊₁, ..., xₙ }
 ```
 
@@ -361,7 +372,7 @@ This is the **Elimination Theorem** — the single most powerful tool for solvin
 
 Two plane curves of degrees d₁ and d₂ with no common component intersect in exactly d₁ · d₂ points (counted with multiplicity over ℂ).
 
-```
+```text
 intersection_count(C₁, C₂) = deg(C₁) × deg(C₂)
 ```
 
@@ -420,7 +431,7 @@ The **Jacobian matrix** of a variety V(f₁, ..., fₘ) at point p:
 
 $$J_{ij}(p) = \frac{\partial f_i}{\partial x_j}\bigg|_p$$
 
-A point p ∈ V is **singular** if rank(J(p)) drops below the expected value (simplified here as all partials zero).
+A point p ∈ V is **singular** if rank(J(p)) is below the codimension (for a radical, equidimensional ideal).
 
 ### Intersection Multiplicity
 
@@ -428,37 +439,29 @@ At a simple intersection point p of curves f and g, the multiplicity is determin
 
 $$m_p(f, g) = \dim_k \mathcal{O}_p / \langle f, g \rangle$$
 
-This crate uses a numerical approximation based on Hessian eigenvalue analysis.
+This crate only tells transverse intersections (multiplicity 1) apart from the rest.
 
 ---
 
 ## Testing
 
-**67 tests** across 8 modules:
-
-| Module | Tests | Coverage |
-|---|---|---|
-| `polynomial` | 16 | Arithmetic, evaluation, display, homogenization |
-| `monomial_order` | 5 | All 3 orderings, multi-variable comparisons |
-| `ideal` | 6 | Membership, sum, product, intersection |
-| `groebner` | 10 | S-polynomials, Buchberger, reduction, verification |
-| `variety` | 9 | Point membership, dimension, Jacobian, singular points, union/intersection |
-| `elimination` | 5 | Elimination ideals, extension theorem, system solving |
-| `bezout` | 8 | Intersection counting, Newton refinement, multiplicity |
-| `agent_constraints` | 8 | Constraint systems, consistency, resource allocation |
-
-Run: `cargo test`
+```bash
+cargo test
+```
 
 ---
 
 ## Caveats
 
-- **Floating-point field:** Uses f64, not exact rationals. Small numerical errors may accumulate in complex computations. Tolerance is configurable (typically 1e-10 to 1e-6).
-- **Buchberger termination:** Capped at 500 iterations. Complex systems may not fully resolve.
-- **Dimension is heuristic:** True dimension computation requires more sophisticated methods (e.g., leading ideal analysis).
-- **Root finding is numerical:** Uses bisection with 200 grid steps and 50 refinement iterations. Only finds real roots in the search range.
+- **Floating point:** not exact rationals. Ill-conditioned input can give a wrong basis.
+- **Limits:** large systems return "not computed" (an error, an empty basis, or a NaN generator).
+- **Real solutions only:** clustered roots can be missed. Dimension is over ℂ.
 
 ---
+
+## Version history
+
+See CHANGELOG.md and crates.io.
 
 ## License
 
