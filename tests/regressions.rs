@@ -97,3 +97,55 @@ fn hard_or_bad_input_ends() {
     let big = r.from_raw(vec![(1.0, vec![u32::MAX, 0]), (1.0, vec![0, 1])]);
     assert!(try_groebner_basis(&[big.clone(), big], MonomialOrder::Lex).is_err());
 }
+
+#[test]
+fn many_points_give_a_vanishing_ideal_or_a_nan_never_a_wrong_one() {
+    let mut rng = Rng(11);
+    let mut answered = 0;
+    for _ in 0..40 {
+        let mut points: Vec<Vec<f64>> = Vec::new();
+        while points.len() < 9 {
+            let p = vec![rng.int(5), rng.int(5)];
+            if !points.contains(&p) {
+                points.push(p);
+            }
+        }
+        let ideal = vanishing_ideal(&points, &ring());
+        if ideal
+            .generators
+            .iter()
+            .any(|g| g.evaluate(&[0.0, 0.0]).is_nan())
+        {
+            continue;
+        }
+        answered += 1;
+        for g in &ideal.generators {
+            for p in &points {
+                let size: f64 = g
+                    .terms
+                    .iter()
+                    .map(|t| {
+                        (t.coeff
+                            * p[0].powi(t.exponents[0] as i32)
+                            * p[1].powi(t.exponents[1] as i32))
+                        .abs()
+                    })
+                    .sum();
+                assert!(g.evaluate(p).abs() <= 1e-6 * size.max(1.0), "{points:?}");
+            }
+        }
+    }
+    assert!(answered > 0);
+}
+
+#[test]
+fn a_noisy_zero_does_not_hide_solutions() {
+    for scale in [1.0, 1000.0] {
+        let points = [[-1.0, -5.0, 0.0], [3.0, 0.0, 0.0], [3.0, -3.0, 3.0]]
+            .map(|p| p.map(|x| x / scale).to_vec());
+        let r = PolynomialRing::new(3, MonomialOrder::Lex);
+        let ideal = vanishing_ideal(&points, &r);
+        let found = try_solve_elimination(&ideal.generators, 3).unwrap();
+        assert_eq!(found.len(), 3, "{scale}: {found:?}");
+    }
+}

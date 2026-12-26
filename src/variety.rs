@@ -211,7 +211,8 @@ fn dimension_of(equations: &[Polynomial], n: usize) -> Option<usize> {
 }
 
 /// The ideal of all polynomials vanishing on up to 16 points: the intersection
-/// of the ideals `(x - p)`. A NaN generator if it cannot be computed.
+/// of the ideals `(x - p)`. A NaN generator if it cannot be computed or does
+/// not pass the check in floating point, which is common beyond a few points.
 pub fn vanishing_ideal(points: &[Vec<f64>], ring: &PolynomialRing) -> Ideal {
     let n = ring.num_vars;
     let failed = || Ideal {
@@ -228,7 +229,64 @@ pub fn vanishing_ideal(points: &[Vec<f64>], ring: &PolynomialRing) -> Ideal {
             .collect();
         ideal = ideal.intersection(&Ideal::new(gens, ring.clone()));
     }
-    ideal
+    // Floating point can lose the answer. Give it only if it checks out.
+    if is_vanishing_ideal(&ideal, points) {
+        ideal
+    } else {
+        failed()
+    }
+}
+
+/// Every generator is zero at every point, and the quotient ring has exactly one
+/// dimension per distinct point, so nothing is missing either.
+fn is_vanishing_ideal(ideal: &Ideal, points: &[Vec<f64>]) -> bool {
+    let vanishes = |f: &Polynomial, point: &[f64]| {
+        let size: f64 = f
+            .terms
+            .iter()
+            .map(|t| {
+                let powers = t.exponents.iter().zip(point);
+                powers
+                    .fold(t.coeff, |v, (&e, x)| v * x.powf(f64::from(e)))
+                    .abs()
+            })
+            .sum();
+        f.evaluate(point).abs() <= 1e-6 * size.max(1e-6)
+    };
+    if !ideal
+        .generators
+        .iter()
+        .all(|f| points.iter().all(|p| vanishes(f, p)))
+    {
+        return false;
+    }
+    let Ok(gb) = try_groebner_basis(&ideal.generators, MonomialOrder::Lex) else {
+        return false;
+    };
+    let leads: Vec<Vec<u32>> = gb.iter().filter_map(|p| p.leading_monomial()).collect();
+    let mut distinct: Vec<&Vec<f64>> = Vec::new();
+    for p in points {
+        if !distinct.contains(&p) {
+            distinct.push(p);
+        }
+    }
+    // Monomials that no leading monomial divides, up to one too many.
+    let free = |m: &[u32]| !leads.iter().any(|l| l.iter().zip(m).all(|(a, b)| a <= b));
+    let n = ideal.ring.num_vars;
+    let mut standard = vec![vec![0u32; n]];
+    standard.retain(|m| free(m));
+    let mut next = 0;
+    while next < standard.len() && standard.len() <= distinct.len() {
+        for i in 0..n {
+            let mut m = standard[next].clone();
+            m[i] += 1;
+            if free(&m) && !standard.contains(&m) {
+                standard.push(m);
+            }
+        }
+        next += 1;
+    }
+    standard.len() == distinct.len()
 }
 
 #[cfg(test)]

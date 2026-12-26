@@ -283,7 +283,7 @@ Zero set in projective space ℙⁿ from homogeneous equations.
 | `dimension()` | Projective dimension over ℂ |
 
 #### `vanishing_ideal`
-`vanishing_ideal(&points, &ring) → Ideal` — constructs the ideal of polynomials vanishing at all given points: the intersection of the ideals of the single points (at most 16).
+`vanishing_ideal(&points, &ring) → Ideal` — constructs the ideal of polynomials vanishing at all given points: the intersection of the ideals of the single points (at most 16). The arithmetic is floating point, so the answer is checked. If it does not check out, the only generator is NaN. With small integer points this is rare up to 4, happens for about half the sets of 9, and nearly always at 16.
 
 ### `elimination` Module
 

@@ -9,6 +9,8 @@ Breaking.
   `try_groebner_basis`.
 - `Ideal::intersection` eliminates its helper variable first.
 - `vanishing_ideal` vanishes on the given points only (it gave the whole grid).
+  Its result is checked; when rounding has spoiled it, you get a NaN generator.
+- The solver no longer drops solutions because of rounding noise around zero.
 - Dimension comes from a Groebner basis; singularity from the Jacobian rank;
   containment is radical membership.
 - `AgentSolution` has `complete`; `consistent` means a solution was found;

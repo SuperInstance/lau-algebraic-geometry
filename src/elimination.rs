@@ -57,9 +57,9 @@ fn value(c: &[f64], x: f64) -> (f64, f64) {
 /// All real roots of `c[0] + c[1] x + ...`, separated by the roots of the
 /// derivative.
 fn real_roots(c: &[f64]) -> Vec<f64> {
-    let top = c.iter().fold(0.0f64, |m, a| m.max(a.abs()));
+    // Only true zeros go: a leading 1 beside a constant of 1e15 is real.
     let mut c = c.to_vec();
-    while c.last().is_some_and(|a| a.abs() <= 1e-12 * top) {
+    while c.last().is_some_and(|&a| a == 0.0) {
         c.pop();
     }
     match c.len() {
@@ -113,7 +113,7 @@ fn satisfied(p: &Polynomial, point: &[f64]) -> bool {
             one.evaluate(point).abs()
         })
         .sum();
-    p.evaluate(point).abs() <= 1e-6 * size.max(1.0)
+    p.evaluate(point).abs() <= 1e-6 * size.max(1e-6)
 }
 
 /// All real solutions of a system with finitely many complex solutions, by a
@@ -179,23 +179,31 @@ pub fn try_solve_elimination(
                 })
                 .collect();
             // The lowest degree that did not vanish gives the candidates.
-            let degree = |c: &Vec<f64>| c.iter().rposition(|&a| a != 0.0);
-            let Some(best) = univariate
+            // Candidates come from every polynomial, not only the lowest one:
+            // a coefficient that should be zero may be left with rounding
+            // noise, and its root would then hide the real ones.
+            let degrees = univariate
                 .iter()
-                .filter(|c| degree(c).is_some())
-                .min_by_key(|c| degree(c))
-            else {
+                .map(|c| (c, c.iter().rposition(|&a| a != 0.0)))
+                .filter(|(_, d)| d.is_some());
+            if degrees.clone().next().is_none() {
                 return Err("lost precision during back-substitution".into());
-            };
-            if degree(best) > Some(64) {
+            }
+            if degrees.clone().any(|(_, d)| d > Some(64)) {
                 return Err("degree above 64".into());
             }
-            for root in real_roots(best) {
+            let mut roots: Vec<f64> = degrees.flat_map(|(c, _)| real_roots(c)).collect();
+            roots.sort_by(f64::total_cmp);
+            roots.retain(|&root| {
                 let mut next = point.clone();
                 next[var] = root;
-                if here.iter().all(|p| satisfied(p, &next)) {
-                    extended.push(next);
-                }
+                here.iter().all(|p| satisfied(p, &next))
+            });
+            roots.dedup_by(|a, b| (*a - *b).abs() <= 1e-6 * (1.0 + b.abs()));
+            for root in roots {
+                let mut next = point.clone();
+                next[var] = root;
+                extended.push(next);
             }
         }
         if extended.len() > MAX_SOLUTIONS {
