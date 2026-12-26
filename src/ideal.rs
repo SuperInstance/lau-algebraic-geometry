@@ -1,9 +1,9 @@
 //! Polynomial ideals and ideal membership testing.
 
-use serde::{Deserialize, Serialize};
-use crate::polynomial::{Polynomial, PolynomialRing, Term};
+use crate::groebner::{reduce_by_set, try_groebner_basis};
 use crate::monomial_order::MonomialOrder;
-use crate::groebner::reduce_by_set;
+use crate::polynomial::{Polynomial, PolynomialRing};
+use serde::{Deserialize, Serialize};
 
 /// A polynomial ideal.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -17,11 +17,11 @@ pub struct Ideal {
 impl Ideal {
     /// Create a new ideal from generators.
     pub fn new(generators: Vec<Polynomial>, ring: PolynomialRing) -> Self {
-        let gens: Vec<Polynomial> = generators
-            .into_iter()
-            .filter(|p| !p.is_zero())
-            .collect();
-        Self { generators: gens, ring }
+        let gens: Vec<Polynomial> = generators.into_iter().filter(|p| !p.is_zero()).collect();
+        Self {
+            generators: gens,
+            ring,
+        }
     }
 
     /// The zero ideal {0}.
@@ -42,16 +42,16 @@ impl Ideal {
         self.generators.len()
     }
 
-    /// Check ideal membership using Groebner basis reduction.
-    /// A polynomial f is in the ideal I iff its normal form w.r.t. a Groebner basis of I is 0.
+    /// Ideal membership. False also when it could not be computed.
     pub fn contains(&self, f: &Polynomial) -> bool {
-        if self.is_zero() {
-            return f.is_zero();
+        match try_groebner_basis(&self.generators, self.ring.order) {
+            Ok(gb) => {
+                let mut f = f.clone();
+                f.order = self.ring.order;
+                reduce_by_set(&f, &gb).1.is_zero()
+            }
+            Err(_) => false,
         }
-        use crate::groebner::groebner_basis;
-        let gb = groebner_basis(&self.generators, self.ring.order);
-        let (_, remainder) = reduce_by_set(f, &gb);
-        remainder.is_zero()
     }
 
     /// Sum of two ideals: I + J = <generators of I ∪ generators of J>.
@@ -74,60 +74,49 @@ impl Ideal {
         Ideal::new(gens, self.ring.clone())
     }
 
-    /// Intersection of two ideals using Groebner basis elimination.
-    /// I ∩ J = (t*I, (1-t)*J) ∩ k[x1,...,xn] eliminating t.
+    /// `I ∩ J`, by eliminating `t` from `t I + (1 - t) J`. If it cannot be
+    /// computed, the single generator is a NaN constant.
     pub fn intersection(&self, other: &Ideal) -> Ideal {
-        debug_assert_eq!(self.ring.num_vars, other.ring.num_vars);
         let n = self.ring.num_vars;
-        // Use auxiliary variable t at index n
-        let mut order = self.ring.order;
-        let aux_ring = PolynomialRing::new(n + 1, order);
-
-        // t*I: multiply each generator by t
-        let mut augmented = Vec::new();
-        let t = Polynomial::variable(n, n + 1, order);
-        for g in &self.generators {
-            // extend g to n+1 vars
-            let mut ext_g = g.clone();
-            ext_g.num_vars = n + 1;
-            for term in &mut ext_g.terms {
-                term.exponents.push(0);
-            }
-            augmented.push(t.mul(&ext_g));
+        let order = MonomialOrder::Lex;
+        let failed = || Ideal {
+            generators: vec![self.ring.constant(f64::NAN)],
+            ring: self.ring.clone(),
+        };
+        if other.ring.num_vars != n || n >= 64 {
+            return failed();
         }
-
-        // (1-t)*J
-        let one = Polynomial::constant(1.0, n + 1, order);
-        let one_minus_t = one.sub(&t);
-        for g in &other.generators {
-            let mut ext_g = g.clone();
-            ext_g.num_vars = n + 1;
-            for term in &mut ext_g.terms {
-                term.exponents.push(0);
+        // t comes first, so that Lex eliminates it.
+        let lift = |g: &Polynomial| {
+            let mut ext = g.clone();
+            ext.num_vars = n + 1;
+            ext.order = order;
+            for term in &mut ext.terms {
+                term.exponents.insert(0, 0);
             }
-            augmented.push(one_minus_t.mul(&ext_g));
-        }
+            ext
+        };
+        let t = Polynomial::variable(0, n + 1, order);
+        let one_minus_t = Polynomial::constant(1.0, n + 1, order).sub(&t);
+        let mut augmented: Vec<Polynomial> =
+            self.generators.iter().map(|g| t.mul(&lift(g))).collect();
+        augmented.extend(other.generators.iter().map(|g| one_minus_t.mul(&lift(g))));
 
-        // Compute Groebner basis and eliminate t
-        use crate::groebner::groebner_basis;
-        let gb = groebner_basis(&augmented, order);
-
-        // Select elements not involving t (exponent at index n is 0)
-        let result_gens: Vec<Polynomial> = gb
+        let Ok(gb) = try_groebner_basis(&augmented, order) else {
+            return failed();
+        };
+        let result_gens = gb
             .into_iter()
-            .filter(|p| {
-                p.terms.iter().all(|t| t.exponents.get(n).copied().unwrap_or(0) == 0)
-            })
+            .filter(|p| p.terms.iter().all(|t| t.exponents[0] == 0))
             .map(|mut p| {
-                // drop the auxiliary variable
                 p.num_vars = n;
+                p.order = self.ring.order;
                 for term in &mut p.terms {
-                    term.exponents.pop();
+                    term.exponents.remove(0);
                 }
                 p
             })
             .collect();
-
         Ideal::new(result_gens, self.ring.clone())
     }
 
@@ -145,7 +134,7 @@ impl Ideal {
     /// This is a simplified check — just tests f in I for basic radical membership.
     pub fn radical_contains(&self, f: &Polynomial, max_power: u32) -> bool {
         let mut power = f.clone();
-        for _ in 0..max_power {
+        for _ in 0..max_power.min(64) {
             if self.contains(&power) {
                 return true;
             }

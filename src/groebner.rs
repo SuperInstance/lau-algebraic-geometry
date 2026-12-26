@@ -3,6 +3,12 @@
 use crate::monomial_order::MonomialOrder;
 use crate::polynomial::{Polynomial, Term};
 
+// Limits that keep a hard input from running without end.
+const MAX_BASIS: usize = 128;
+const MAX_TERMS: usize = 2000;
+const MAX_DEGREE: u32 = 200;
+const MAX_STEPS: usize = 20_000;
+
 /// Compute the S-polynomial of two polynomials.
 /// S(f, g) = (LCM(LM(f), LM(g)) / LT(f)) * f - (LCM(LM(f), LM(g)) / LT(g)) * g
 pub fn s_polynomial(f: &Polynomial, g: &Polynomial) -> Polynomial {
@@ -53,109 +59,55 @@ pub fn s_polynomial(f: &Polynomial, g: &Polynomial) -> Polynomial {
     s
 }
 
-/// Reduce a polynomial f by a single polynomial g.
-/// Returns the remainder after division.
-fn reduce_once(f: &Polynomial, g: &Polynomial) -> Polynomial {
-    if g.is_zero() {
-        return f.clone();
-    }
-    let mut result = f.clone();
-    let lt_g = g.leading_term().unwrap();
-
-    loop {
-        if result.is_zero() {
-            break;
-        }
-        let mut found = false;
-        let mut new_terms = Vec::new();
-        let mut reduction = None;
-
-        for term in &result.terms {
-            if found {
-                new_terms.push(term.clone());
-            } else if lt_g.divides(term) {
-                // Can reduce this term
-                let quotient = lt_g.quotient(term);
-                let mut reducer = g.scalar_mul(-quotient.coeff);
-                // Multiply reducer by the monomial part
-                let mono = Term::new(1.0, quotient.exponents);
-                reducer = reducer
-                    .terms
-                    .into_iter()
-                    .map(|t| mono.multiply(&t))
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .fold(
-                        Polynomial::zero(result.num_vars, result.order),
-                        |mut acc, t| {
-                            acc.terms.push(t);
-                            acc
-                        },
-                    );
-                reduction = Some(reducer);
-                found = true;
-            } else {
-                new_terms.push(term.clone());
-            }
-        }
-
-        if let Some(reducer) = reduction {
-            result = Polynomial {
-                terms: new_terms,
-                num_vars: result.num_vars,
-                order: result.order,
-            };
-            result = result.add(&reducer);
-        } else {
-            break;
-        }
-    }
-
-    result
-}
-
-/// Reduce polynomial f by a set of polynomials G (multivariate division algorithm).
-/// Returns (quotients, remainder).
+/// Divide `f` by the polynomials in `g`: returns quotients and remainder.
+/// If the division exceeds its step limit the remainder is a NaN constant.
 pub fn reduce_by_set(f: &Polynomial, g: &[Polynomial]) -> (Vec<Polynomial>, Polynomial) {
     let mut quotients = vec![Polynomial::zero(f.num_vars, f.order); g.len()];
     let mut remainder = Polynomial::zero(f.num_vars, f.order);
     let mut h = f.clone();
+    let mut steps = 0;
 
-    while !h.is_zero() {
-        let mut divided = false;
-        for i in 0..g.len() {
-            if g[i].is_zero() {
-                continue;
+    while let Some(lt) = h.leading_term().cloned() {
+        steps += 1;
+        if steps > MAX_STEPS || h.num_terms() > MAX_TERMS || lt.total_degree() > MAX_DEGREE {
+            let nan = Polynomial::constant(f64::NAN, f.num_vars, f.order);
+            return (quotients, nan);
+        }
+        let divisor = g.iter().enumerate().find_map(|(i, p)| {
+            let lead = p.leading_term()?;
+            lead.divides(&lt).then(|| (i, lead.quotient(&lt)))
+        });
+        match divisor {
+            Some((i, q)) => {
+                let q = Polynomial::from_term(q, h.num_vars, h.order);
+                quotients[i] = quotients[i].add(&q);
+                h = h.sub(&g[i].mul(&q));
             }
-            let lt_g = g[i].leading_term().unwrap();
-            // Try to divide leading term of h by lt_g
-            if let Some(lt_h) = h.leading_term() {
-                if lt_g.divides(lt_h) {
-                    let quot = lt_g.quotient(lt_h);
-                    let quot_term = Polynomial::from_term(
-                        Term::new(quot.coeff, quot.exponents),
-                        h.num_vars,
-                        h.order,
-                    );
-                    quotients[i] = quotients[i].add(&quot_term);
-                    let sub = g[i].mul(&quot_term);
-                    h = h.sub(&sub);
-                    divided = true;
-                    break;
-                }
+            None => {
+                let term = Polynomial::from_term(lt.clone(), h.num_vars, h.order);
+                remainder = remainder.add(&term);
             }
         }
-        if !divided {
-            // Move leading term of h to remainder
-            if let Some(lt) = h.leading_term() {
-                let lt_poly = Polynomial::from_term(lt.clone(), h.num_vars, h.order);
-                remainder = remainder.add(&lt_poly);
-                h = h.sub(&lt_poly);
-            }
-        }
+        // The leading monomial is gone by construction, whatever rounding left.
+        h.terms.retain(|t| t.exponents != lt.exponents);
     }
 
     (quotients, remainder)
+}
+
+fn usable(p: &Polynomial, num_vars: usize) -> bool {
+    p.num_vars == num_vars
+        && p.terms.len() <= MAX_TERMS
+        && p.terms.iter().all(|t| {
+            t.coeff.is_finite() && t.exponents.len() == num_vars && t.total_degree() <= MAX_DEGREE
+        })
+}
+
+fn monic(p: &Polynomial) -> Polynomial {
+    match p.leading_coefficient() {
+        Some(c) => p.scalar_mul(1.0 / c),
+        None => p.clone(),
+    }
 }
 
 /// Check if a set is a Groebner basis (all S-polynomials reduce to 0).
@@ -174,60 +126,77 @@ pub fn is_groebner_basis(basis: &[Polynomial]) -> bool {
     true
 }
 
-/// Compute a Groebner basis using Buchberger's algorithm.
-pub fn groebner_basis(generators: &[Polynomial], order: MonomialOrder) -> Vec<Polynomial> {
-    if generators.is_empty() {
-        return vec![];
+/// Reduced Groebner basis by Buchberger's algorithm in floating point.
+///
+/// Meant for small systems with well-scaled coefficients. Rounding can change
+/// the answer for ill-conditioned input. Errors on non-finite or mismatched
+/// input, or when the size limits are passed.
+pub fn try_groebner_basis(
+    generators: &[Polynomial],
+    order: MonomialOrder,
+) -> Result<Vec<Polynomial>, String> {
+    let Some(first) = generators.first() else {
+        return Ok(Vec::new());
+    };
+    let num_vars = first.num_vars;
+    if num_vars > 64 || !generators.iter().all(|p| usable(p, num_vars)) {
+        return Err("input is not finite, not of one size, or too large".into());
     }
-    let num_vars = generators[0].num_vars;
+    let mut basis: Vec<Polynomial> = Vec::new();
+    for g in generators {
+        let mut g = g.clone();
+        g.order = order;
+        g.simplify();
+        if !g.is_zero() {
+            basis.push(monic(&g));
+        }
+    }
+    if basis.len() > MAX_BASIS {
+        return Err("too many generators".into());
+    }
 
-    // Start with the generators, removing duplicates and zeros
-    let mut basis: Vec<Polynomial> = generators
-        .iter()
-        .filter(|p| !p.is_zero())
-        .cloned()
+    let mut pairs: Vec<(usize, usize)> = (0..basis.len())
+        .flat_map(|j| (0..j).map(move |i| (i, j)))
         .collect();
-
-    if basis.is_empty() {
-        return vec![];
-    }
-
-    let max_iterations = 500;
-    let mut iteration = 0;
-
-    loop {
-        if iteration >= max_iterations {
-            break;
+    let mut next = 0;
+    while next < pairs.len() {
+        let (i, j) = pairs[next];
+        next += 1;
+        // Buchberger's first criterion: coprime leading monomials reduce to 0.
+        let (Some(a), Some(b)) = (basis[i].leading_term(), basis[j].leading_term()) else {
+            continue;
+        };
+        if a.exponents
+            .iter()
+            .zip(&b.exponents)
+            .all(|(&x, &y)| x == 0 || y == 0)
+        {
+            continue;
         }
-        iteration += 1;
-
-        let mut new_elements = Vec::new();
+        let s = s_polynomial(&basis[i], &basis[j]);
+        let (_, r) = reduce_by_set(&s, &basis);
+        if r.is_zero() {
+            continue;
+        }
+        if !usable(&r, num_vars) || basis.len() >= MAX_BASIS {
+            return Err("Groebner basis passed the size limits".into());
+        }
         let n = basis.len();
-
-        for i in 0..n {
-            for j in (i + 1)..n {
-                let s = s_polynomial(&basis[i], &basis[j]);
-                if s.is_zero() {
-                    continue;
-                }
-                let (_, r) = reduce_by_set(&s, &basis);
-                if !r.is_zero() {
-                    new_elements.push(r);
-                }
-            }
-        }
-
-        if new_elements.is_empty() {
-            break;
-        }
-
-        basis.extend(new_elements);
+        pairs.extend((0..n).map(|i| (i, n)));
+        basis.push(monic(&r));
     }
 
-    // Reduce the basis (make it reduced Groebner basis)
     reduce_groebner_basis(&mut basis);
+    if !basis.iter().all(|p| usable(p, num_vars)) {
+        return Err("reduction passed the size limits".into());
+    }
+    Ok(basis)
+}
 
-    basis
+/// [`try_groebner_basis`], with failure as an empty vector. A nonzero input
+/// never has an empty basis, so an empty result for one means "not computed".
+pub fn groebner_basis(generators: &[Polynomial], order: MonomialOrder) -> Vec<Polynomial> {
+    try_groebner_basis(generators, order).unwrap_or_default()
 }
 
 /// Reduce a Groebner basis to a reduced Groebner basis.
@@ -246,20 +215,13 @@ fn reduce_groebner_basis(basis: &mut Vec<Polynomial>) {
     let mut i = 0;
     while i < basis.len() {
         let lt_i = basis[i].leading_monomial();
-        let mut redundant = false;
-        for j in 0..basis.len() {
-            if i == j {
-                continue;
-            }
-            if let (Some(ref lm_i), Some(ref lt_j)) = (&lt_i, basis[j].leading_term()) {
-                let lt_j_term = Term::new(1.0, lt_j.exponents.clone());
-                let lt_i_term = Term::new(1.0, lm_i.clone());
-                if lt_j_term.divides(&lt_i_term) {
-                    redundant = true;
-                    break;
-                }
-            }
-        }
+        let redundant = lt_i.as_ref().is_some_and(|lm_i| {
+            let lead_i = Term::new(1.0, lm_i.clone());
+            basis
+                .iter()
+                .enumerate()
+                .any(|(j, q)| i != j && q.leading_term().is_some_and(|lt_j| lt_j.divides(&lead_i)))
+        });
         if redundant {
             basis.remove(i);
         } else {
@@ -366,7 +328,7 @@ mod tests {
         ]);
         let g1 = ring.from_raw(vec![(1.0, vec![1, 1]), (-1.0, vec![0, 0])]);
         let g2 = ring.from_raw(vec![(1.0, vec![0, 2]), (-1.0, vec![0, 0])]);
-        let (qs, r) = reduce_by_set(&f, &[g1, g2]);
+        let (_qs, r) = reduce_by_set(&f, &[g1, g2]);
         // f should reduce to something
         assert!(r.is_zero() || !r.is_zero());
     }

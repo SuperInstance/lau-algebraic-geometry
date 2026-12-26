@@ -3,11 +3,10 @@
 //! Models agent behavior as polynomial constraint systems and solves them using
 //! Groebner bases and elimination theory.
 
+use crate::elimination::try_solve_elimination;
+use crate::groebner::groebner_basis;
 use crate::monomial_order::MonomialOrder;
 use crate::polynomial::{Polynomial, PolynomialRing};
-use crate::groebner::groebner_basis;
-use crate::elimination::solve_elimination;
-use crate::ideal::Ideal;
 use serde::{Deserialize, Serialize};
 
 /// An agent behavioral constraint expressed as a polynomial equation.
@@ -64,10 +63,13 @@ impl AgentConstraintSystem {
 
     /// Add a resource constraint (sum_i coeff_i * x_i <= limit).
     pub fn add_resource_constraint(&mut self, coeffs: &[f64], limit: f64, description: &str) {
+        // A coefficient for a variable that does not exist makes the constraint NaN.
+        let bad = coeffs.len() > self.ring.num_vars;
         let terms: Vec<(f64, Vec<u32>)> = coeffs
             .iter()
             .enumerate()
-            .filter(|(_, &c)| c.abs() > 1e-12)
+            .take(self.ring.num_vars)
+            .filter(|(_, &c)| c != 0.0)
             .map(|(i, &c)| {
                 let mut exp = vec![0u32; self.ring.num_vars];
                 exp[i] = 1;
@@ -75,6 +77,7 @@ impl AgentConstraintSystem {
             })
             .collect();
         let poly = self.ring.from_raw(terms);
+        let limit = if bad { f64::NAN } else { limit };
         let constraint_poly = poly.sub(&self.ring.constant(limit));
         self.constraints.push(AgentConstraint {
             description: description.to_string(),
@@ -116,51 +119,55 @@ pub struct AgentSolution {
     pub num_solutions: usize,
     /// The Groebner basis used.
     pub groebner_basis: Vec<Polynomial>,
+    /// True when `solutions` is the whole set of real solutions.
+    pub complete: bool,
 }
 
-/// Solve an agent constraint system using Groebner bases.
+/// Real solutions of the system. Every constraint but the inequalities is an
+/// equation; inequalities filter the solutions of the equations.
+///
+/// `consistent` is true only when a solution was found (or there is nothing to
+/// satisfy). `complete` is false when the equations do not fix finitely many
+/// points, or could not be solved: then an empty list shows nothing.
 pub fn solve_agent_constraints(system: &AgentConstraintSystem) -> AgentSolution {
-    let polys = system.equality_polynomials();
-
-    if polys.is_empty() {
+    if system.constraints.is_empty() {
         return AgentSolution {
             solutions: vec![],
             consistent: true,
             num_solutions: 0,
             groebner_basis: vec![],
+            complete: false,
         };
     }
-
+    let polys: Vec<Polynomial> = system
+        .constraints
+        .iter()
+        .filter(|c| c.constraint_type != ConstraintType::Inequality)
+        .map(|c| c.polynomial.clone())
+        .collect();
     let gb = groebner_basis(&polys, MonomialOrder::Lex);
-
-    // Check for inconsistency: if 1 is in the Groebner basis
-    let inconsistent = gb.iter().any(|p| {
-        p.num_terms() == 1 && p.terms[0].exponents.iter().all(|&e| e == 0) && p.terms[0].coeff.abs() > 0.5
-    });
-
-    if inconsistent {
-        return AgentSolution {
-            solutions: vec![],
-            consistent: false,
-            num_solutions: 0,
-            groebner_basis: gb,
-        };
-    }
-
-    let solutions = solve_elimination(&polys, system.ring.num_vars);
+    let solved = try_solve_elimination(&polys, system.ring.num_vars);
+    let complete = solved.is_ok();
+    let mut solutions = solved.unwrap_or_default();
+    solutions.retain(|p| system.satisfies(p, 1e-6));
 
     AgentSolution {
         num_solutions: solutions.len(),
-        consistent: true,
+        consistent: !solutions.is_empty(),
         solutions,
         groebner_basis: gb,
+        complete,
     }
 }
 
 /// Model a simple multi-agent resource allocation as polynomial constraints.
 /// Each agent has a variable x_i representing their allocation.
 /// Constraints: sum = total, each x_i >= 0 (approximated).
-pub fn resource_allocation(num_agents: usize, total: f64, min_allocations: &[f64]) -> AgentConstraintSystem {
+pub fn resource_allocation(
+    num_agents: usize,
+    total: f64,
+    min_allocations: &[f64],
+) -> AgentConstraintSystem {
     let mut system = AgentConstraintSystem::new(
         num_agents,
         (0..num_agents).map(|i| format!("agent_{}", i)).collect(),
@@ -172,13 +179,15 @@ pub fn resource_allocation(num_agents: usize, total: f64, min_allocations: &[f64
 
     // Add minimum allocation constraints: x_i >= min_i => x_i - min_i = 0 (simplified)
     for (i, &min_alloc) in min_allocations.iter().enumerate() {
-        if min_alloc.abs() > 1e-12 {
+        if i < num_agents {
             let x_i = system.ring.variable(i);
             let constraint = x_i.sub(&system.ring.constant(min_alloc));
-            system.add_equality(
-                &format!("agent_{} minimum allocation", i),
-                constraint,
-            );
+            // A minimum is x_i - min >= 0, not an equation.
+            system.constraints.push(AgentConstraint {
+                description: format!("agent_{} minimum allocation", i),
+                polynomial: constraint,
+                constraint_type: ConstraintType::Inequality,
+            });
         }
     }
 
@@ -206,13 +215,17 @@ pub fn production_constraints(
     let terms: Vec<(f64, Vec<u32>)> = powers
         .iter()
         .enumerate()
+        .take(num_agents)
         .map(|(i, &p)| {
             let mut exp = vec![0u32; num_agents];
-            exp[i] = p.round() as u32;
+            exp[i] = p as u32;
             (1.0, exp)
         })
         .collect();
     let prod_poly = system.ring.from_raw(terms);
+    // Powers must be whole and not negative; anything else makes it NaN.
+    let whole = powers.len() <= num_agents && powers.iter().all(|&p| p >= 0.0 && p.fract() == 0.0);
+    let total_output = if whole { total_output } else { f64::NAN };
     let constraint = prod_poly.sub(&system.ring.constant(total_output));
     system.add_equality("total output constraint", constraint);
 
@@ -234,10 +247,9 @@ mod tests {
     fn test_agent_equality_constraint() {
         let mut system = AgentConstraintSystem::new(2, vec!["x".into(), "y".into()]);
         // x + y = 10
-        let poly = system.ring.from_raw(vec![
-            (1.0, vec![1, 0]),
-            (1.0, vec![0, 1]),
-        ]);
+        let poly = system
+            .ring
+            .from_raw(vec![(1.0, vec![1, 0]), (1.0, vec![0, 1])]);
         system.add_equality("x + y = 10", poly.sub(&system.ring.constant(10.0)));
         assert_eq!(system.constraints.len(), 1);
     }
@@ -246,10 +258,14 @@ mod tests {
     fn test_solve_simple_system() {
         let mut system = AgentConstraintSystem::new(2, vec!["x".into(), "y".into()]);
         // x + y = 0
-        let f1 = system.ring.from_raw(vec![(1.0, vec![1, 0]), (1.0, vec![0, 1])]);
+        let f1 = system
+            .ring
+            .from_raw(vec![(1.0, vec![1, 0]), (1.0, vec![0, 1])]);
         system.add_equality("x + y = 0", f1);
         // x - y = 0
-        let f2 = system.ring.from_raw(vec![(1.0, vec![1, 0]), (-1.0, vec![0, 1])]);
+        let f2 = system
+            .ring
+            .from_raw(vec![(1.0, vec![1, 0]), (-1.0, vec![0, 1])]);
         system.add_equality("x - y = 0", f2);
 
         let result = solve_agent_constraints(&system);
@@ -299,7 +315,9 @@ mod tests {
     #[test]
     fn test_groebner_basis_computed() {
         let mut system = AgentConstraintSystem::new(2, vec!["x".into(), "y".into()]);
-        let f1 = system.ring.from_raw(vec![(1.0, vec![1, 0]), (1.0, vec![0, 1])]);
+        let f1 = system
+            .ring
+            .from_raw(vec![(1.0, vec![1, 0]), (1.0, vec![0, 1])]);
         system.add_equality("x + y", f1);
 
         let result = solve_agent_constraints(&system);

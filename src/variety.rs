@@ -1,10 +1,11 @@
 //! Affine and projective varieties: dimension, singular points, vanishing ideals.
 
-use serde::{Deserialize, Serialize};
-use crate::polynomial::{Polynomial, PolynomialRing};
-use crate::monomial_order::MonomialOrder;
+use crate::groebner::try_groebner_basis;
 use crate::ideal::Ideal;
-use crate::groebner::groebner_basis;
+use crate::monomial_order::MonomialOrder;
+use crate::polynomial::{Polynomial, PolynomialRing};
+use nalgebra::DMatrix;
+use serde::{Deserialize, Serialize};
 
 /// An affine variety V(I) for an ideal I.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,75 +35,38 @@ impl AffineVariety {
         self.equations.iter().all(|f| f.vanishes_at(point, tol))
     }
 
-    /// Compute the dimension of the variety (simplified).
-    /// Uses the heuristic: n - rank of the Jacobian at a generic point.
-    /// For a more accurate computation, we use the leading monomials of the Groebner basis.
+    /// Dimension over the complex numbers, from the leading monomials of a
+    /// Groebner basis. None for the empty variety, and also when it cannot be
+    /// computed (more than 20 variables, or the basis is too large).
     pub fn dimension(&self) -> Option<usize> {
-        if self.equations.is_empty() {
-            return Some(self.ring.num_vars); // Whole affine space
-        }
-
-        let n = self.ring.num_vars;
-
-        // Check if the variety is empty (1 in the ideal)
-        let gb = groebner_basis(&self.equations, self.ring.order);
-        if gb.len() == 1 && gb[0].num_terms() == 1 {
-            let lt = gb[0].leading_term().unwrap();
-            if lt.exponents.iter().all(|&e| e == 0) {
-                return None; // Empty variety
-            }
-        }
-
-        // Dimension heuristic: count variables that appear as leading monomials
-        // A variable x_i is "constrained" if some leading monomial is a pure power of x_i
-        // or involves only higher-index variables in lex order
-        let constrained: std::collections::HashSet<usize> = gb
-            .iter()
-            .filter_map(|p| p.leading_monomial())
-            .flat_map(|lm| {
-                lm.iter()
-                    .enumerate()
-                    .filter(|(_, &e)| e > 0)
-                    .map(|(i, _)| i)
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-
-        // Simplified: dimension = number of free variables
-        // This is an approximation; true dimension requires more sophisticated analysis
-        Some(n.saturating_sub(self.equations.len().min(n)))
+        dimension_of(&self.equations, self.ring.num_vars)
     }
 
-    /// Compute the Jacobian matrix at a point.
+    /// Jacobian matrix of the equations at `point`.
     pub fn jacobian_at(&self, point: &[f64]) -> Vec<Vec<f64>> {
         let n = self.ring.num_vars;
-        let eps = 1e-8;
-
         self.equations
             .iter()
-            .map(|f| {
-                (0..n)
-                    .map(|i| {
-                        let mut p_plus = point.to_vec();
-                        let mut p_minus = point.to_vec();
-                        p_plus[i] += eps;
-                        p_minus[i] -= eps;
-                        (f.evaluate(&p_plus) - f.evaluate(&p_minus)) / (2.0 * eps)
-                    })
-                    .collect()
-            })
+            .map(|f| (0..n).map(|i| derivative(f, i).evaluate(point)).collect())
             .collect()
     }
 
-    /// Find singular points by checking rank deficiency of Jacobian.
-    /// Returns true if the given point is a singular point.
+    /// Jacobian criterion: the rank is below the codimension. Meaningful when
+    /// the equations generate a radical ideal of one dimension throughout.
     pub fn is_singular_point(&self, point: &[f64], tol: f64) -> bool {
-        if !self.contains_point(point, tol * 10.0) {
+        let n = self.ring.num_vars;
+        if point.len() != n || !self.contains_point(point, tol * 10.0) {
             return false;
         }
+        let Some(dim) = self.dimension() else {
+            return false;
+        };
         let jac = self.jacobian_at(point);
-        // Check if all rows are zero (simplified singular check)
-        jac.iter().all(|row| row.iter().all(|&v| v.abs() < tol))
+        if jac.is_empty() || n == 0 || jac.iter().flatten().any(|v| !v.is_finite()) {
+            return false;
+        }
+        let matrix = DMatrix::from_fn(jac.len(), n, |i, j| jac[i][j]);
+        matrix.rank(tol.max(0.0)) < n - dim
     }
 
     /// Union of two varieties: V(I) ∪ V(J) = V(I·J).
@@ -123,24 +87,31 @@ impl AffineVariety {
         AffineVariety::new(eqs, self.ring.clone())
     }
 
-    /// Check if this variety is contained in another.
-    /// V(I) ⊆ V(J) iff J's ideal ⊆ I's ideal (radical containment).
+    /// Containment over the complex numbers: every equation of `other` is in
+    /// the radical of this ideal. False also when it cannot be computed.
     pub fn is_contained_in(&self, other: &AffineVariety) -> bool {
-        // Simplified: check if all of other's equations vanish on our variety
-        // This requires checking if other's generators are in the radical of our ideal
-        // For now, use the Groebner basis approach
-        let our_ideal = Ideal::new(self.equations.clone(), self.ring.clone());
-        for eq in &other.equations {
-            if !our_ideal.contains(eq) {
-                // Not necessarily false — need radical membership
-                // Simplified check for the common case
-            }
+        let n = self.ring.num_vars;
+        if other.ring.num_vars != n || n >= 64 {
+            return false;
         }
-        // A more accurate check: if our Groebner basis reduces all of other's equations
-        let gb = groebner_basis(&self.equations, self.ring.order);
+        // Rabinowitsch: f is in the radical of I iff 1 is in I + (1 - t f).
+        let order = MonomialOrder::GrRevLex;
+        let lift = |g: &Polynomial| {
+            let mut ext = g.clone();
+            ext.num_vars = n + 1;
+            ext.order = order;
+            for term in &mut ext.terms {
+                term.exponents.push(0);
+            }
+            ext
+        };
+        let t = Polynomial::variable(n, n + 1, order);
+        let one = Polynomial::constant(1.0, n + 1, order);
         other.equations.iter().all(|f| {
-            let (_, r) = crate::groebner::reduce_by_set(f, &gb);
-            r.is_zero()
+            let mut gens: Vec<Polynomial> = self.equations.iter().map(lift).collect();
+            gens.push(one.sub(&t.mul(&lift(f))));
+            try_groebner_basis(&gens, order)
+                .is_ok_and(|gb| gb.iter().any(|p| !p.is_zero() && p.total_degree() == 0))
         })
     }
 
@@ -165,7 +136,8 @@ impl ProjectiveVariety {
         Self { equations, ring }
     }
 
-    /// Create from affine equations by homogenizing.
+    /// Homogenise each equation. This is the projective closure only when the
+    /// equations are already a Groebner basis for a graded order.
     pub fn from_affine(affine_eqs: &[Polynomial], ring: &PolynomialRing) -> Self {
         let hom_ring = PolynomialRing::new(ring.num_vars + 1, ring.order);
         let equations: Vec<Polynomial> = affine_eqs.iter().map(|f| f.homogenize()).collect();
@@ -177,18 +149,19 @@ impl ProjectiveVariety {
 
     /// Check if a point in projective coordinates lies on this variety.
     pub fn contains_projective_point(&self, point: &[f64], tol: f64) -> bool {
-        self.equations.iter().all(|f| {
-            // For homogeneous polynomial, evaluate and check zero
-            f.evaluate(point).abs() < tol
-        })
+        // The zero vector is not a projective point.
+        point.len() == self.ring.num_vars
+            && point.iter().any(|&x| x != 0.0)
+            && self.equations.iter().all(|f| f.evaluate(point).abs() < tol)
     }
 
-    /// Dimension (heuristic).
+    /// Dimension over the complex numbers: that of the affine cone minus one.
+    /// None if empty, not homogeneous, or not computed.
     pub fn dimension(&self) -> Option<usize> {
-        if self.equations.is_empty() {
-            return Some(self.ring.num_vars - 1); // Projective space has dimension n-1
+        if !self.is_well_defined() {
+            return None;
         }
-        Some(self.ring.num_vars.saturating_sub(1).saturating_sub(self.equations.len()))
+        dimension_of(&self.equations, self.ring.num_vars)?.checked_sub(1)
     }
 
     /// Check if equations are homogeneous.
@@ -201,33 +174,119 @@ impl ProjectiveVariety {
         self.equations
             .iter()
             .map(|f| f.total_degree())
-            .product()
+            .fold(1u32, u32::saturating_mul)
     }
 }
 
-/// Compute the vanishing ideal I(V) for a finite set of points V.
-/// For points p1, ..., pk in k^n, I(V) is the ideal of polynomials vanishing at all pi.
+fn derivative(f: &Polynomial, var: usize) -> Polynomial {
+    let mut d = f.clone();
+    d.terms
+        .retain(|t| t.exponents.get(var).is_some_and(|&e| e > 0));
+    for t in &mut d.terms {
+        t.coeff *= f64::from(t.exponents[var]);
+        t.exponents[var] -= 1;
+    }
+    d
+}
+
+fn dimension_of(equations: &[Polynomial], n: usize) -> Option<usize> {
+    if n > 20 {
+        return None;
+    }
+    let gb = try_groebner_basis(equations, MonomialOrder::GrRevLex).ok()?;
+    let supports: Vec<u32> = gb
+        .iter()
+        .filter_map(|p| p.leading_monomial())
+        .map(|m| {
+            (0..m.len())
+                .filter(|&i| m[i] > 0)
+                .fold(0, |s, i| s | 1 << i)
+        })
+        .collect();
+    // The largest set of variables that holds no leading monomial.
+    (0u32..1 << n)
+        .filter(|set| supports.iter().all(|&m| m & !set != 0))
+        .map(|set| set.count_ones() as usize)
+        .max()
+}
+
+/// The ideal of all polynomials vanishing on up to 16 points: the intersection
+/// of the ideals `(x - p)`. A NaN generator if it cannot be computed or does
+/// not pass the check in floating point, which is common beyond a few points.
 pub fn vanishing_ideal(points: &[Vec<f64>], ring: &PolynomialRing) -> Ideal {
-    if points.is_empty() {
-        return Ideal::new(vec![ring.constant(1.0)], ring.clone());
-    }
-
     let n = ring.num_vars;
-    let mut generators = Vec::new();
-
-    // For each variable x_i, construct the minimal polynomial that vanishes at all points' x_i values
-    // This is (x_i - p1_i)(x_i - p2_i)...(x_i - pk_i) for each i
-    for i in 0..n {
-        let x_i = ring.variable(i);
-        let mut poly = ring.constant(1.0);
-        for point in points {
-            let factor = x_i.sub(&ring.constant(point[i]));
-            poly = poly.mul(&factor);
-        }
-        generators.push(poly);
+    let failed = || Ideal {
+        generators: vec![ring.constant(f64::NAN)],
+        ring: ring.clone(),
+    };
+    if points.len() > 16 || n > 8 || points.iter().any(|p| p.len() != n) {
+        return failed();
     }
+    let mut ideal = Ideal::new(vec![ring.constant(1.0)], ring.clone());
+    for point in points {
+        let gens = (0..n)
+            .map(|i| ring.variable(i).sub(&ring.constant(point[i])))
+            .collect();
+        ideal = ideal.intersection(&Ideal::new(gens, ring.clone()));
+    }
+    // Floating point can lose the answer. Give it only if it checks out.
+    if is_vanishing_ideal(&ideal, points) {
+        ideal
+    } else {
+        failed()
+    }
+}
 
-    Ideal::new(generators, ring.clone())
+/// Every generator is zero at every point, and the quotient ring has exactly one
+/// dimension per distinct point, so nothing is missing either.
+fn is_vanishing_ideal(ideal: &Ideal, points: &[Vec<f64>]) -> bool {
+    let vanishes = |f: &Polynomial, point: &[f64]| {
+        let size: f64 = f
+            .terms
+            .iter()
+            .map(|t| {
+                let powers = t.exponents.iter().zip(point);
+                powers
+                    .fold(t.coeff, |v, (&e, x)| v * x.powf(f64::from(e)))
+                    .abs()
+            })
+            .sum();
+        f.evaluate(point).abs() <= 1e-6 * size.max(1e-6)
+    };
+    if !ideal
+        .generators
+        .iter()
+        .all(|f| points.iter().all(|p| vanishes(f, p)))
+    {
+        return false;
+    }
+    let Ok(gb) = try_groebner_basis(&ideal.generators, MonomialOrder::Lex) else {
+        return false;
+    };
+    let leads: Vec<Vec<u32>> = gb.iter().filter_map(|p| p.leading_monomial()).collect();
+    let mut distinct: Vec<&Vec<f64>> = Vec::new();
+    for p in points {
+        if !distinct.contains(&p) {
+            distinct.push(p);
+        }
+    }
+    // Monomials that no leading monomial divides, up to one too many.
+    let free = |m: &[u32]| !leads.iter().any(|l| l.iter().zip(m).all(|(a, b)| a <= b));
+    let n = ideal.ring.num_vars;
+    let mut standard = vec![vec![0u32; n]];
+    standard.retain(|m| free(m));
+    let mut next = 0;
+    while next < standard.len() && standard.len() <= distinct.len() {
+        for i in 0..n {
+            let mut m = standard[next].clone();
+            m[i] += 1;
+            if free(&m) && !standard.contains(&m) {
+                standard.push(m);
+            }
+        }
+        next += 1;
+    }
+    standard.len() == distinct.len()
 }
 
 #[cfg(test)]

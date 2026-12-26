@@ -1,116 +1,53 @@
 //! Bezout's theorem: for plane curves of degrees d1 and d2 with no common component,
 //! the number of intersection points (counted with multiplicity) is d1 * d2.
 
-use crate::monomial_order::MonomialOrder;
+use crate::elimination::solve_elimination;
 use crate::polynomial::Polynomial;
-use crate::polynomial::PolynomialRing;
 
 /// Count intersection points of two plane curves using Bezout's theorem.
 /// Returns the product of degrees if the curves have no common component.
 pub fn bezout_count(f: &Polynomial, g: &Polynomial) -> u32 {
-    f.total_degree() * g.total_degree()
+    f.total_degree().saturating_mul(g.total_degree())
 }
 
-/// Find approximate intersection points of two plane curves by sampling.
+/// Real common zeros of two polynomials in two variables, inside
+/// `|x|, |y| <= search_range`, by elimination. Empty also when the curves
+/// share a component or the solver fails. `resolution` is no longer used.
 pub fn find_intersections(
     f: &Polynomial,
     g: &Polynomial,
     search_range: f64,
-    resolution: usize,
+    _resolution: usize,
 ) -> Vec<(f64, f64)> {
-    let step = 2.0 * search_range / resolution as f64;
-    let mut intersections = Vec::new();
-
-    for i in 0..resolution {
-        for j in 0..resolution {
-            let x = -search_range + i as f64 * step;
-            let y = -search_range + j as f64 * step;
-            let fx = f.evaluate(&[x, y]);
-            let gx = g.evaluate(&[x, y]);
-            if fx.abs() < 0.1 && gx.abs() < 0.1 {
-                // Refine with Newton-like iteration
-                if let Some(pt) = refine_intersection(f, g, x, y) {
-                    // Check not duplicate
-                    let is_dup = intersections.iter().any(|&(px, py)| {
-                        ((px - pt.0) as f64).hypot((py - pt.1) as f64) < 0.01
-                    });
-                    if !is_dup {
-                        intersections.push(pt);
-                    }
-                }
-            }
-        }
-    }
-
-    intersections
+    solve_elimination(&[f.clone(), g.clone()], 2)
+        .into_iter()
+        .filter(|p| p[0].abs() <= search_range && p[1].abs() <= search_range)
+        .map(|p| (p[0], p[1]))
+        .collect()
 }
 
-/// Refine an approximate intersection point using Newton's method.
-fn refine_intersection(f: &Polynomial, g: &Polynomial, x0: f64, y0: f64) -> Option<(f64, f64)> {
-    let eps = 1e-8;
-    let mut x = x0;
-    let mut y = y0;
-
-    for _ in 0..50 {
-        let fx = f.evaluate(&[x, y]);
-        let gx = g.evaluate(&[x, y]);
-
-        if fx.abs() < 1e-12 && gx.abs() < 1e-12 {
-            return Some((x, y));
-        }
-
-        // Jacobian
-        let dfx = (f.evaluate(&[x + eps, y]) - f.evaluate(&[x - eps, y])) / (2.0 * eps);
-        let dfy = (f.evaluate(&[x, y + eps]) - f.evaluate(&[x, y - eps])) / (2.0 * eps);
-        let dgx = (g.evaluate(&[x + eps, y]) - g.evaluate(&[x - eps, y])) / (2.0 * eps);
-        let dgy = (g.evaluate(&[x, y + eps]) - g.evaluate(&[x, y - eps])) / (2.0 * eps);
-
-        let det = dfx * dgy - dfy * dgx;
-        if det.abs() < 1e-20 {
-            break; // Singular, can't refine
-        }
-
-        let dx = (dgy * fx - dfy * gx) / det;
-        let dy = (dfx * gx - dgx * fx) / det;
-
-        x -= dx;
-        y -= dy;
-
-        if dx.abs() < 1e-12 && dy.abs() < 1e-12 {
-            break;
-        }
-    }
-
-    if f.evaluate(&[x, y]).abs() < 1e-6 && g.evaluate(&[x, y]).abs() < 1e-6 {
-        Some((x, y))
-    } else {
-        None
-    }
-}
-
-/// Compute intersection multiplicity at a point (simplified).
-/// For curves f, g at point p, the multiplicity is the intersection number.
-/// We use a numerical approximation: perturb and count nearby intersections.
+/// 1 for a transverse intersection. 0 when the point is not a common zero,
+/// or the curves are tangent or singular there: higher multiplicities are not
+/// computed.
 pub fn intersection_multiplicity(f: &Polynomial, g: &Polynomial, point: (f64, f64)) -> u32 {
-    // Simplified: just check how "flat" both curves are at the intersection
-    let eps = 1e-8;
+    let eps = 1e-6;
     let (x, y) = point;
-
-    let dfx = (f.evaluate(&[x + eps, y]) - f.evaluate(&[x - eps, y])) / (2.0 * eps);
-    let dfy = (f.evaluate(&[x, y + eps]) - f.evaluate(&[x, y - eps])) / (2.0 * eps);
-    let dgx = (g.evaluate(&[x + eps, y]) - g.evaluate(&[x - eps, y])) / (2.0 * eps);
-    let dgy = (g.evaluate(&[x, y + eps]) - g.evaluate(&[x, y - eps])) / (2.0 * eps);
-
-    let det = dfx * dgy - dfy * dgx;
-    if det.abs() < 1e-10 {
-        // Tangent curves, multiplicity > 1
-        2 // Simplified: assume multiplicity 2 for tangent curves
-    } else {
-        1 // Transverse intersection
-    }
+    let gradient = |p: &Polynomial| {
+        (
+            (p.evaluate(&[x + eps, y]) - p.evaluate(&[x - eps, y])) / (2.0 * eps),
+            (p.evaluate(&[x, y + eps]) - p.evaluate(&[x, y - eps])) / (2.0 * eps),
+        )
+    };
+    let (fx, fy) = gradient(f);
+    let (gx, gy) = gradient(g);
+    let scale = fx.hypot(fy) * gx.hypot(gy);
+    let common = f.evaluate(&[x, y]).abs() < 1e-6 && g.evaluate(&[x, y]).abs() < 1e-6;
+    u32::from(common && (fx * gy - fy * gx).abs() > 1e-6 * scale)
 }
 
-/// Verify Bezout's theorem: count intersections and compare to d1*d2.
+/// Compare the real intersections found with Bezout's bound `deg f * deg g`.
+/// `verified` is true only when that many transverse points were found.
+/// Complex points and points at infinity are not searched.
 pub fn verify_bezout(
     f: &Polynomial,
     g: &Polynomial,
@@ -119,8 +56,6 @@ pub fn verify_bezout(
 ) -> BezoutResult {
     let theoretical = bezout_count(f, g);
     let intersections = find_intersections(f, g, search_range, resolution);
-    let found_count = intersections.len() as u32;
-
     let total_multiplicity: u32 = intersections
         .iter()
         .map(|&pt| intersection_multiplicity(f, g, pt))
@@ -128,9 +63,11 @@ pub fn verify_bezout(
 
     BezoutResult {
         theoretical_count: theoretical,
+        verified: theoretical > 0
+            && intersections.len() == theoretical as usize
+            && total_multiplicity == theoretical,
         found_intersections: intersections,
         total_multiplicity,
-        verified: found_count > 0 && found_count <= theoretical,
     }
 }
 
@@ -146,6 +83,8 @@ pub struct BezoutResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::monomial_order::MonomialOrder;
+    use crate::polynomial::PolynomialRing;
 
     fn ring2() -> PolynomialRing {
         PolynomialRing::new(2, MonomialOrder::Lex)
@@ -211,7 +150,7 @@ mod tests {
         let line = ring.from_raw(vec![(1.0, vec![1, 0])]); // x = 0
         let pts = find_intersections(&circle, &line, 5.0, 100);
         // Circle x^2+y^2=1 intersected with x=0 gives y=±1
-        assert!(pts.len() >= 1);
+        assert!(!pts.is_empty());
     }
 
     #[test]
