@@ -1,33 +1,11 @@
-//! # lau-algebraic-geometry
+//! Computational algebraic geometry in `f64`: multivariate polynomials,
+//! monomial orders, ideals, reduced Groebner bases (Buchberger), elimination,
+//! real solving of zero-dimensional systems, varieties, and Bezout's bound.
 //!
-//! Computational algebraic geometry: polynomial rings, ideals, varieties,
-//! Groebner bases (Buchberger's algorithm), elimination theory, Bezout's theorem,
-//! and applications to agent constraint solving.
-//!
-//! # Example
-//!
-//! ```
-//! //! Basic example for `lau-algebraic-geometry`, from the README quick-start (verified as a doctest where the crate includes it).
-//! #![allow(unused_variables, unused_mut)]
-//!
-//! use lau_algebraic_geometry::*;
-//!
-//! fn main() {
-//!     let ring = PolynomialRing::new(2, MonomialOrder::Lex);
-//!
-//!     // x² - 1
-//!     let p = ring.from_raw(vec![
-//!         (1.0, vec![2, 0]),  // x²
-//!         (-1.0, vec![0, 0]), // -1
-//!     ]);
-//!
-//!     // Evaluate at x=1, y=anything
-//!     assert!(p.vanishes_at(&[1.0, 0.0], 1e-10)); // 1² - 1 = 0
-//!     assert!(!p.vanishes_at(&[2.0, 0.0], 1e-10)); // 2² - 1 ≠ 0
-//!     println!("lau-algebraic-geometry basic example ok");
-//! }
-//! ```
-//!
+//! The README is included below as the crate documentation; its examples
+//! run as doctests.
+#![warn(missing_docs)]
+#![doc = include_str!("../README.md")]
 
 pub mod agent_constraints;
 pub mod bezout;
@@ -46,7 +24,3 @@ pub use ideal::Ideal;
 pub use monomial_order::MonomialOrder;
 pub use polynomial::{Polynomial, PolynomialRing};
 pub use variety::{AffineVariety, ProjectiveVariety};
-
-#[doc = include_str!("../README.md")]
-#[cfg(doctest)]
-pub struct ReadmeDoctests;

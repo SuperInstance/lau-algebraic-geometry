@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.2
+
+Documentation corrections (code behaviour unchanged), each pinned in
+`tests/textbook_invariants.rs`:
+
+- `Term::quotient(&other)` computes `other / self`; the README said `self / other`.
+- `add_resource_constraint` / `ConstraintType::ResourceBound` are equations
+  `sum = limit`, not `sum <= limit`.
+- `Ideal::radical_contains` tests powers `f^m`, not only `f`.
+- `bezout_count` never checks for a common component.
+- `AgentSolution::consistent` means a real solution was found, not the
+  Nullstellensatz test.
+- README rewritten as a textbook chapter with doctested examples; crate
+  docs are the README; `#![warn(missing_docs)]`.
+
 ## 0.2.0
 
 Breaking.

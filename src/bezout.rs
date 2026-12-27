@@ -4,8 +4,9 @@
 use crate::elimination::solve_elimination;
 use crate::polynomial::Polynomial;
 
-/// Count intersection points of two plane curves using Bezout's theorem.
-/// Returns the product of degrees if the curves have no common component.
+/// Bezout's bound `deg f * deg g` (saturating). It does not check for a
+/// common component: for `f == g` it still returns `deg f ^ 2`. The bound is
+/// an exact count only in the complex projective plane, with multiplicity.
 pub fn bezout_count(f: &Polynomial, g: &Polynomial) -> u32 {
     f.total_degree().saturating_mul(g.total_degree())
 }
@@ -74,9 +75,14 @@ pub fn verify_bezout(
 /// Result of Bezout's theorem verification.
 #[derive(Debug, Clone)]
 pub struct BezoutResult {
+    /// `bezout_count(f, g)`.
     pub theoretical_count: u32,
+    /// Real intersection points found in the search box.
     pub found_intersections: Vec<(f64, f64)>,
+    /// Sum of [`intersection_multiplicity`] over the points found (1 per
+    /// transverse point, 0 otherwise).
     pub total_multiplicity: u32,
+    /// True only when the bound is met by that many transverse real points.
     pub verified: bool,
 }
 

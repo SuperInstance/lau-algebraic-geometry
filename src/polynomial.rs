@@ -1,4 +1,5 @@
-//! Multivariate polynomials over a field (rationals via f64 approximations for simplicity).
+//! Multivariate polynomials with `f64` coefficients (real numbers in floating
+//! point; there is no exact rational arithmetic).
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -9,11 +10,14 @@ use crate::monomial_order::MonomialOrder;
 /// A monomial represented by its exponent vector and a coefficient.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Term {
+    /// The coefficient.
     pub coeff: f64,
+    /// Exponent of each variable, in variable order; length = number of variables.
     pub exponents: Vec<u32>,
 }
 
 impl Term {
+    /// A term `coeff * x^exponents`. No validation.
     pub fn new(coeff: f64, exponents: Vec<u32>) -> Self {
         Self { coeff, exponents }
     }
@@ -42,7 +46,9 @@ impl Term {
             .all(|(a, b)| a <= b)
     }
 
-    /// Compute other / self (assuming self divides other).
+    /// Compute `other / self` (self is the divisor; assumes `self.divides(other)`).
+    /// Exponents saturate at 0 if it does not; a zero `self.coeff` gives an
+    /// infinite or NaN coefficient.
     pub fn quotient(&self, other: &Term) -> Term {
         let exponents: Vec<u32> = other
             .exponents
@@ -57,8 +63,8 @@ impl Term {
 /// A multivariate polynomial.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Polynomial {
-    /// Terms stored as map from exponent vector (as tuple-keyed) to coefficient.
-    /// We store as Vec<Term> for simplicity.
+    /// The terms, in no particular order. After [`Polynomial::simplify`]
+    /// (run by every arithmetic operation) each exponent vector appears once.
     pub terms: Vec<Term>,
     /// Number of variables.
     pub num_vars: usize,
@@ -97,7 +103,9 @@ impl Polynomial {
         p
     }
 
-    /// Create a polynomial representing a single variable x_i.
+    /// Create a polynomial representing a single variable x_i. An index
+    /// `>= num_vars` gives the constant NaN (an unusable polynomial that
+    /// [`crate::groebner::try_groebner_basis`] rejects).
     pub fn variable(var_index: usize, num_vars: usize, order: MonomialOrder) -> Self {
         // No such variable: a NaN constant marks the result as unusable.
         if var_index >= num_vars {
@@ -326,12 +334,16 @@ impl fmt::Display for Polynomial {
 /// A polynomial ring with specified number of variables and monomial order.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PolynomialRing {
+    /// Number of variables.
     pub num_vars: usize,
+    /// Display names (`x, y, z, w, ...`, or `x0, x1, ...` past 17 variables).
     pub var_names: Vec<String>,
+    /// Monomial order given to every polynomial the ring builds.
     pub order: MonomialOrder,
 }
 
 impl PolynomialRing {
+    /// A ring in `num_vars` variables with the given order.
     pub fn new(num_vars: usize, order: MonomialOrder) -> Self {
         let default_names: Vec<String> = "xyzwuvstrabcdefgh"
             .chars()
@@ -350,19 +362,24 @@ impl PolynomialRing {
         }
     }
 
+    /// The zero polynomial.
     pub fn zero(&self) -> Polynomial {
         Polynomial::zero(self.num_vars, self.order)
     }
 
+    /// The constant `c` (the zero polynomial when `c == 0.0`).
     pub fn constant(&self, c: f64) -> Polynomial {
         Polynomial::constant(c, self.num_vars, self.order)
     }
 
+    /// The variable `x_idx`; NaN constant when `idx >= num_vars`.
     pub fn variable(&self, idx: usize) -> Polynomial {
         Polynomial::variable(idx, self.num_vars, self.order)
     }
 
-    /// Create polynomial from (coeff, exponents) pairs.
+    /// Create polynomial from (coeff, exponents) pairs; like terms are
+    /// collected and zero coefficients dropped. Exponent vectors are not
+    /// length-checked here (the Groebner routines reject mismatches).
     pub fn from_raw(&self, terms: Vec<(f64, Vec<u32>)>) -> Polynomial {
         let mut p = Polynomial::zero(self.num_vars, self.order);
         for (coeff, exp) in terms {

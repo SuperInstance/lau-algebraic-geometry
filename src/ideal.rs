@@ -54,7 +54,7 @@ impl Ideal {
         }
     }
 
-    /// Sum of two ideals: I + J = <generators of I ∪ generators of J>.
+    /// Sum of two ideals (ring sizes must match; checked only in debug builds): I + J = <generators of I ∪ generators of J>.
     pub fn sum(&self, other: &Ideal) -> Ideal {
         debug_assert_eq!(self.ring.num_vars, other.ring.num_vars);
         let mut gens = self.generators.clone();
@@ -130,8 +130,11 @@ impl Ideal {
         self.contains_ideal(other) && other.contains_ideal(self)
     }
 
-    /// The radical ideal test (simplified): check if f^m in I for some m.
-    /// This is a simplified check — just tests f in I for basic radical membership.
+    /// Bounded radical test: true if `f^m` is in I for some
+    /// `m in 1..=min(max_power, 64)`. False for `max_power == 0`, and false
+    /// (not "no") when no tried power is a member or membership was not
+    /// computed. For an exact radical test see
+    /// [`crate::variety::AffineVariety::is_contained_in`] (Rabinowitsch trick).
     pub fn radical_contains(&self, f: &Polynomial, max_power: u32) -> bool {
         let mut power = f.clone();
         for _ in 0..max_power.min(64) {

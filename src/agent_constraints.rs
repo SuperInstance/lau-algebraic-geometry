@@ -25,18 +25,22 @@ pub struct AgentConstraint {
 pub enum ConstraintType {
     /// Equality constraint: f(x) = 0.
     Equality,
-    /// Inequality constraint: f(x) > 0 (approximated).
+    /// Inequality constraint: `f(x) >= -tol` in [`AgentConstraintSystem::satisfies`];
+    /// excluded from the equations and used only to filter solutions.
     Inequality,
-    /// Resource constraint: sum of resources <= limit.
+    /// Resource constraint: the *equation* `sum_i c_i x_i - limit = 0`
+    /// (not an upper bound).
     ResourceBound,
-    /// Behavioral constraint: agent behavior must satisfy some property.
+    /// Behavioral constraint: treated exactly like `Equality` (`f(x) = 0`).
     Behavioral,
 }
 
 /// A system of agent constraints.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentConstraintSystem {
+    /// The constraints, in insertion order.
     pub constraints: Vec<AgentConstraint>,
+    /// The ring (lex order) every constraint polynomial lives in.
     pub ring: PolynomialRing,
     /// Variable names (semantic labels).
     pub variable_labels: Vec<String>,
@@ -61,7 +65,8 @@ impl AgentConstraintSystem {
         });
     }
 
-    /// Add a resource constraint (sum_i coeff_i * x_i <= limit).
+    /// Add the resource *equation* `sum_i coeffs[i] * x_i = limit`. More
+    /// coefficients than variables makes the constraint NaN (never satisfied).
     pub fn add_resource_constraint(&mut self, coeffs: &[f64], limit: f64, description: &str) {
         // A coefficient for a variable that does not exist makes the constraint NaN.
         let bad = coeffs.len() > self.ring.num_vars;
@@ -162,7 +167,10 @@ pub fn solve_agent_constraints(system: &AgentConstraintSystem) -> AgentSolution 
 
 /// Model a simple multi-agent resource allocation as polynomial constraints.
 /// Each agent has a variable x_i representing their allocation.
-/// Constraints: sum = total, each x_i >= 0 (approximated).
+/// Constraints: the equation `sum x_i = total`, and the inequality
+/// `x_i - min_allocations[i] >= 0` for each listed minimum (extra minimums
+/// beyond `num_agents` are ignored). With 2+ agents the equations do not fix
+/// finitely many points, so the solver reports `complete == false`.
 pub fn resource_allocation(
     num_agents: usize,
     total: f64,
@@ -177,7 +185,6 @@ pub fn resource_allocation(
     let coeffs: Vec<f64> = vec![1.0; num_agents];
     system.add_resource_constraint(&coeffs, total, "total resource allocation");
 
-    // Add minimum allocation constraints: x_i >= min_i => x_i - min_i = 0 (simplified)
     for (i, &min_alloc) in min_allocations.iter().enumerate() {
         if i < num_agents {
             let x_i = system.ring.variable(i);
@@ -194,7 +201,9 @@ pub fn resource_allocation(
     system
 }
 
-/// Model behavioral constraints: agent_i produces output proportional to input^power.
+/// Model `sum x_i = total_input` and `sum x_i^powers[i] = total_output`.
+/// Powers must be whole and non-negative (and at most `num_agents` of them);
+/// otherwise the output equation is NaN.
 pub fn production_constraints(
     num_agents: usize,
     powers: &[f64],
@@ -210,8 +219,6 @@ pub fn production_constraints(
     let coeffs: Vec<f64> = vec![1.0; num_agents];
     system.add_resource_constraint(&coeffs, total_input, "total input");
 
-    // Production: sum of x_i^power_i = total_output (approximated as linear for simplicity)
-    // For integer powers, we can represent exactly
     let terms: Vec<(f64, Vec<u32>)> = powers
         .iter()
         .enumerate()
